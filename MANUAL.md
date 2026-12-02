@@ -1,7 +1,7 @@
 MANUAL.md — The Build Factory
 
 ```yaml
-manual_version: 1.24.1
+manual_version: 1.25.0
 status: live             # flipped by the genesis run (issue #17)
 phase: 0                 # see §16 Phase gates
 owner: <yinggarykairui>
@@ -1140,10 +1140,20 @@ nothing left to judgement at audit time.
   inventing (§5).
 - **`meta` issues are the only path to editing the hub itself** — this manual,
   the rubric, the crew table. On a `meta` build: bump `manual_version`
-  (semver), add a changelog line, and for edits touching §1–§3 or §7–§9, do a
+  (semver), add a changelog line, and for edits touching §1–§3 or §7–§9 — or a
+  `STYLE.md` edit that changes a README-template rule critic-hygiene
+  mechanically enforces (its structure, required sections, or limits), as
+  opposed to pure voice or wording guidance — do a
   canary first: apply on a branch, dry-run one hypothetical build against it,
-  merge only if the dry run is sane. A bad self-edit must cost zero days —
-  it's git; revert is one commit.
+  merge only if the dry run is sane. (§14 and STYLE.md's prose/voice guidance
+  sit **outside** this set: §14 is doctrine but not in §1–§3/§7–§9, so this
+  very edit is not itself canaried, and a pure STYLE.md wording tweak stays
+  uncanaried — cheap to revert and caught in the next ship's hygiene pass.)
+  `STYLE.md` is doctrine a build is graded against — §9.4 makes the shipper
+  follow its README template, critic-hygiene enforces it, the planner drafts
+  every README from it (§4) — so a checkable-rule edit to it carries the same
+  mis-grade-the-next-builds risk the canary exists to catch. A bad self-edit
+  must cost zero days — it's git; revert is one commit.
 - Stamp every sign-off with the `manual_version` that built it, so a quality
   regression can be traced to the edit that caused it.
 
@@ -1476,6 +1486,25 @@ Cut in v1.1 (solo use): 20 webring · 24 guest queue · 25 achievements ·
 ---
 
 ## Changelog
+
+- **1.25.0** (2026-12-02) — meta #145, day 103: §14's canary trigger listed only
+  `MANUAL.md` sections (§1–§3, §7–§9), yet `STYLE.md` is doctrine a build is graded
+  against — §9.4 makes the shipper follow its README template, critic-hygiene
+  enforces it, the planner drafts every README from it (§4, README-first) — so a bad
+  self-edit to it could mis-grade or mis-ship READMEs for days with **no** dry-run,
+  the exact failure the canary exists to prevent (the gap #90's clean-context critic
+  flagged out of #90's own scope). Settled on **Option 2 (scoped)** of #145's three:
+  a `STYLE.md` edit that changes a README-template rule critic-hygiene *mechanically
+  enforces* — its structure, required sections, or limits — now triggers the canary,
+  while pure voice/wording guidance does not (Option 1, canarying every prose tweak,
+  was rejected as too heavy; won't-fix was rejected because a bad template-rule edit
+  is precisely the days-costing failure the canary is for). A parenthetical records
+  that §14 and STYLE.md's prose/voice guidance sit outside the set — so **this edit
+  is not itself canaried** (§14 is doctrine but outside §1–§3/§7–§9), and a pure
+  wording tweak stays uncanaried, cheap to revert and caught in the next hygiene
+  pass. Only the canary *trigger set* grows; its mechanics (branch + dry-run + merge)
+  are untouched. Doctrine-only `meta` ship, must-pass set five (§8/§16 clause 5); a
+  clean-context critic reviewed the edit against §9.4/§6/§4 before ship.
 
 - **1.24.1** (2026-11-18) — meta #130, day 089 (same-shift §3 correction to 1.24.0's
   item 1): 1.24.0 said every non-build-repo base is written *"in a comment on the build
