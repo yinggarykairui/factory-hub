@@ -253,7 +253,10 @@
       var day = document.createElement('span'); day.className = 'day';
       day.textContent = 'day ' + pr.day + ' · ' + pr.date;
       top.appendChild(slug); top.appendChild(day);
-      var liner = document.createElement('p'); liner.className = 'liner'; liner.textContent = pr.liner;
+      // One-liner is prose carrying inline code spans and markdown links, like
+      // the KPI line -- run it through the same inline renderer so a backticked
+      // literal becomes <code>, not raw backticks (#147). Fed data, never HTML.
+      var liner = document.createElement('p'); liner.className = 'liner'; appendInline(liner, pr.liner);
       var meta = document.createElement('p'); meta.className = 'meta';
       meta.innerHTML = '<b>' + pr.type + '</b> · ' + pr.tech + (pr.rubric ? ' · rubric ' + pr.rubric.toFixed(2) : '');
       var links = document.createElement('p'); links.className = 'links';
