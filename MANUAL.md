@@ -1,7 +1,7 @@
 MANUAL.md — The Build Factory
 
 ```yaml
-manual_version: 1.25.0
+manual_version: 1.26.0
 status: live             # flipped by the genesis run (issue #17)
 phase: 0                 # see §16 Phase gates
 owner: <yinggarykairui>
@@ -1486,6 +1486,86 @@ Cut in v1.1 (solo use): 20 webring · 24 guest queue · 25 achievements ·
 ---
 
 ## Changelog
+
+- **1.26.0** (2026-12-05) — meta #149, day 106: `STYLE.md`'s README-template
+  **credits comment** gains a font sub-form, so the `§9.3 → STYLE.md` pointer
+  stops running ahead of what `STYLE.md` itself shows. §9.3 (1.18.0, #107/day 080)
+  settled that a font is a *rendering input*, not an asset — the glyph shapes a
+  screenshot borrows carry none of the font's separately-redistributable content,
+  so the CC0 asset bar does not reach it; what a font owes is **disclosure** in a
+  form distinct from the `<source, CC0>` a genuine asset carries, the literal being
+  `Fonts: <families> — rendered into the screenshot, not embedded`. But `STYLE.md`'s
+  template credits comment showed only the genuine-asset line, so a build could
+  follow §9.3 today (STYLE.md was not *contradicted* — its CC0 rule simply does not
+  reach a non-asset) yet the template had no font sub-slot. The fix adds the font
+  sub-line **as a line kept on every build**, and makes the credits comment's *Assets*
+  line the only conditional part:
+
+  ```
+  <!-- credits lines — keep the Fonts line on every build (every committed screenshot
+  has a face, the system UI fallback font included; §9.3); add the Assets line only
+  when an asset wasn't generated in-repo:
+  Fonts: <families> — rendered into the screenshot, not embedded.
+  Assets: <what> — <source, CC0>. -->
+  ```
+
+  **Why the Fonts line is unconditional, not a second branch of an "only if" gate
+  (the canary earned its keep).** #149's filed example added the `Fonts:` line but left
+  the comment's gate reading *"only if any **asset** wasn't generated in-repo"* — and the
+  canary dry-run, then the clean-context critic, found that the font line is not
+  conditional **at all**: §9.3 says a font disclosure is owed for *every* committed
+  screenshot's face, **the system UI font a web capture falls back to included** (*"disclose
+  that — 'the system default UI font'"*), and §8 requires a screenshot, so a face is
+  **always** present. A draft that merely *broadened* the gate (*"…or a font was rendered
+  into the screenshot"*) was a tautology dressed as a condition — it would still let a
+  planner reason *"nothing special, so no font to credit"* and delete the comment, dropping
+  an owed disclosure, and it left `STYLE.md`'s *"delete the credits comment if unused"* rule
+  as dead doctrine (the comment can never be fully unused). So the Fonts line is stated as
+  **always kept**, the Assets line as the sole conditional, and the delete rule is reworded:
+  the comment is never removed whole, and only its Assets line is dropped when no non-repo
+  asset is used. Shipped practice already shows the font line standalone: `dialogue-loom`
+  (day 056/092) and `pocket-inventory` (day 058/095) each carry a `Fonts:` disclosure and
+  **no** `Assets:` line. #149 wrote its line as an *"e.g."* and flagged the canary
+  cross-check itself, so stating the obligation the template was hiding is the correction
+  the canary exists to surface, not scope creep: the doctrine (§9.3) is unchanged — the
+  template and its delete rule now match it. (Builds that predate this and carry no `Fonts:`
+  line sit on closed issues and are immutable, §3; the rule is forward-looking like §9.3.)
+
+  **Scope.** `STYLE.md` only (the credits comment's three lines, and the one
+  "Rules of the template" bullet that reworded *delete-if-unused*), plus this
+  version/changelog block and the `manual_version` field. §9.3's font doctrine, the
+  genuine-asset credits form, the footer rule and every other `STYLE.md` section are
+  untouched — the edit mirrors §9.3 into the template, it does not change doctrine.
+  `agents/critic-hygiene.md` and `agents/shipper.md` enforce the credits rule **by
+  reference** to `STYLE.md` with no hardcoded copy, so neither needs an edit (the
+  1.15.0 / 1.22.0 precedent for a `STYLE.md` template edit).
+
+  **#145 cross-check and canary.** #149 flagged that STYLE.md edits intersect #145's
+  canary-list question and *"whichever lands second should check the other"*; #145
+  (1.25.0, day 103) landed first and placed STYLE.md **template-rule** edits — those
+  that change a rule critic-hygiene *mechanically enforces* (its structure, required
+  sections, or limits) — **inside §14's canary set**. The credits comment is a
+  template structure critic-hygiene enforces, so this edit **is** canaried: applied
+  on branch `meta/149-noon-1.26.0`, two hypothetical builds' README credits were
+  drafted against the template — a CLI terminal capture painted with DejaVu Sans Mono
+  + Noto Sans CJK (an `Assets:`-plus-`Fonts:` block), and a web build whose headless
+  capture fell back to the host UI font and ships no non-repo asset (a `Fonts:`-only
+  block, matching `dialogue-loom`/`pocket-inventory`). The first draft, against #149's
+  asset-only gate, produced **no** credits block for the font-only web build; a second,
+  against a merely-broadened gate, still read the font line as optional. The
+  clean-context critic (reviewing the full diff against §9.3, §9.4, STYLE.md and
+  critic-hygiene) rejected both as a tautology-dressed-as-condition and named the dead
+  *delete-if-unused* rule — so the Fonts line was made unconditional and that rule
+  reworded, and the dry-run re-run produced two unambiguous, §9.3-consistent blocks.
+  The branch was merged to `main` only after that verdict and re-run.
+
+  **Must-pass set and scope.** Doctrine-only `meta` ship; its must-pass set is the
+  five of §16 clause 5, two of which (LICENSE, root README) fail pre-existing on
+  **#65** at the hub — untouched here, §11's *Unverifiable* rather than a failure of
+  this ship, and §16 clause 5's consequence stands (a `meta` ship day cannot be a
+  clean evening while #65 is open). Every day-106 commit is authored *and* committed
+  `Kairui Ying <yinggarykairui@gmail.com>` with no `Co-Authored-By`/`Claude-Session`
+  trailer (§9.2, 1.19.0). The phase gate does **not** move: `phase: 0`, unchanged.
 
 - **1.25.0** (2026-12-02) — meta #145, day 103: §14's canary trigger listed only
   `MANUAL.md` sections (§1–§3, §7–§9), yet `STYLE.md` is doctrine a build is graded
