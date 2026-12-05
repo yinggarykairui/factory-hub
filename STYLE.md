@@ -44,7 +44,10 @@ it. The planner drafts the README from this template *before any code exists*
 
 <1–2 sentences. The idea's origin — seeded, self-picked, remix, sequel.>
 
-<!-- credits line, only if any asset wasn't generated in-repo:
+<!-- credits lines — keep the Fonts line on every build (every committed screenshot
+has a face, the system UI fallback font included; §9.3); add the Assets line only
+when an asset wasn't generated in-repo:
+Fonts: <families> — rendered into the screenshot, not embedded.
 Assets: <what> — <source, CC0>. -->
 
 ---
@@ -54,7 +57,10 @@ Assets: <what> — <source, CC0>. -->
 
 Rules of the template:
 
-- Every section present, in this order. Delete the credits comment if unused.
+- Every section present, in this order. The credits comment's Fonts line is kept on
+  every build (§9.3 — the system UI fallback font counts, so a screenshot always has
+  a face to disclose); its Assets line is added only when an asset wasn't generated
+  in-repo, and dropped otherwise. The comment is never removed whole.
 - The demo link line is deleted (not left dangling) for CLI/lib builds; CLIs
   show a terminal capture as the screenshot instead.
 - The provenance footer is verbatim except for its day line, which takes one of
