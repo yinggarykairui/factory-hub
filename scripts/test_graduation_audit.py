@@ -426,9 +426,11 @@ class TestBlocker1Truncation(Harness):
 
 
 class TestPoint8Clause2Hand(Harness):
-    def test_clause2_flagged_hand_asserted(self):
-        """Point 8: clause 2 ('different shifts') is not machine-decidable (§10 has
-        no shift id). The tool trusts the cited assertion but flags it HAND."""
+    def test_clause2_pre_1_20_0_flagged_hand_asserted(self):
+        """Point 8, pre-1.20.0: a sign-off with no §10 `shift:` field cannot have its
+        different-shifts half machine-checked, so the tool trusts the cited assertion
+        and flags it HAND. (From 1.20.0 the field exists and #151 machine-checks it —
+        see TestClause2MachineCheck; five_clean_days uses the pre-field hand path.)"""
         dtext, ev = self.five_clean_days()
         code, out = self.run_audit(dtext, ev, today="2026-02-05")
         self.assertEqual(code, 0, out)
@@ -467,6 +469,89 @@ class TestGenerousGuard(Harness):
         code, out = self.run_audit(dtext, ev, today="2026-02-05")
         self.assertEqual(code, 0, out)
         self.assertIn("GRADUATES", out)
+
+
+def _machine_clause2(ship="noon", evening="evening"):
+    """A clause-2 row for a 1.20.0+ ship: the machine path #151 adds."""
+    return {
+        "holds": True, "artifact": "#1",
+        "read_as": "SHIP sign-off shift: field vs the verifying shift",
+        "ship_shift": ship, "evening_shift": evening,
+    }
+
+
+class TestClause2MachineCheck(Harness):
+    """#151: for ships from 1.20.0 on (which carry §10's `shift:` field) the tool
+    machine-checks the DIFFERENT-shifts half of clause 2 instead of trusting a bare
+    `holds`. The generous-direction guard is preserved: a missing/ambiguous/unknown
+    shift is UNPROVEN (never a pass), and a `holds:true` row citing two EQUAL shifts
+    is contradictory and refused loudly (exit 2), the clause-3 precedent. A pre-1.20.0
+    row (no field) keeps the HAND path — a missing field on an old ship is not a
+    failure."""
+
+    def _five_machine(self, overrides=None):
+        """Five clean days whose clause 2 uses the machine path, with optional
+        {day_number: clause2_dict} overrides (ints, so not **kwargs)."""
+        dtext, ev = self.five_clean_days()
+        overrides = overrides or {}
+        for d in ev["days"]:
+            d["clauses"]["2_different_shifts"] = overrides.get(d["day"], _machine_clause2())
+        return dtext, ev
+
+    def test_machine_different_shifts_graduates_and_is_flagged_machine(self):
+        dtext, ev = self._five_machine()
+        code, out = self.run_audit(dtext, ev, today="2026-02-05")
+        self.assertEqual(code, 0, out)
+        self.assertIn("GRADUATES", out)
+        self.assertIn("machine-checked: 2_different_shifts", out)
+        self.assertIn("ship=noon != verify=evening", out)
+
+    def test_equal_shifts_claiming_holds_refuses_loudly(self):
+        """A holds:true row citing the SAME shift twice is internally contradictory
+        (an honest same-shift day cites holds:false and never reaches the check) ->
+        exit 2, naming the shift. Mirrors clause 3's claimed-hold-but-bad-sha refusal."""
+        dtext, ev = self._five_machine({5: _machine_clause2(ship="noon", evening="noon")})
+        code, out = self.run_audit(dtext, ev, today="2026-02-05")
+        self.assertEqual(code, 2, out)
+        self.assertIn("same shift", out)
+        self.assertIn("'noon'", out)
+
+    def test_missing_evening_shift_is_unproven_not_pass(self):
+        """The field path is in use (ship_shift present) but the other half is absent:
+        the different-shifts half cannot be decided -> UNPROVEN, never a silent pass."""
+        c2 = _machine_clause2()
+        del c2["evening_shift"]
+        dtext, ev = self._five_machine({5: c2})
+        code, out = self.run_audit(dtext, ev, today="2026-02-05")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("GRADUATES", out)
+        self.assertIn("missing, ambiguous, or", out)
+
+    def test_unrecognised_shift_name_is_unproven(self):
+        dtext, ev = self._five_machine({5: _machine_clause2(ship="morning", evening="evening")})
+        code, out = self.run_audit(dtext, ev, today="2026-02-05")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("GRADUATES", out)
+        self.assertIn("missing, ambiguous, or", out)
+
+    def test_hand_asserted_false_without_shifts_is_unproven(self):
+        """A row disclaiming the hand assertion (hand_asserted:false) yet giving no
+        shift fields is neither machine-checkable nor a cited hand assertion -> UNPROVEN."""
+        c2 = {"holds": True, "hand_asserted": False, "artifact": "#1", "read_as": "x"}
+        dtext, ev = self._five_machine({5: c2})
+        code, out = self.run_audit(dtext, ev, today="2026-02-05")
+        self.assertEqual(code, 1, out)
+        self.assertIn("missing, ambiguous, or", out)
+
+    def test_pre_1_20_0_no_field_still_hand_and_can_graduate(self):
+        """Regression: a pre-1.20.0 row (no shift fields, hand_asserted) keeps the
+        HAND path and still counts clean — a missing field on an old ship is NOT a
+        failure (the one case the issue is explicit must not regress)."""
+        dtext, ev = self.five_clean_days()  # default clean_clauses -> no shift fields
+        code, out = self.run_audit(dtext, ev, today="2026-02-05")
+        self.assertEqual(code, 0, out)
+        self.assertIn("hand-cited: 2_different_shifts (pre-1.20.0", out)
+        self.assertNotIn("machine-checked: 2_different_shifts", out)
 
 
 class TestCli(Harness):
