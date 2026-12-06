@@ -1,7 +1,7 @@
 MANUAL.md — The Build Factory
 
 ```yaml
-manual_version: 1.26.0
+manual_version: 1.27.0
 status: live             # flipped by the genesis run (issue #17)
 phase: 0                 # see §16 Phase gates
 owner: <yinggarykairui>
@@ -1210,9 +1210,11 @@ gate is audited, never argued:
    and the `EVENING VERIFIED` comment were posted by **different shifts** — the
    sign-off's `shift:` field (§10) names which posted it, the evening comment is
    the other — and the evening's own comment records no §11.3 rescue and no §11.4
-   build. (The field makes the two shifts readable from an artifact; this clause
-   still trusts that reading on citation, as the §16 hand-check below says, rather
-   than machine-checking it — that is a later tool change, not this one.) The polish
+   build. (The field makes the two shifts readable from an artifact; as of 1.27.0
+   (#151) `scripts/graduation_audit.py` reads it and machine-checks this
+   different-shifts half for ships from 1.20.0 on, while the *no-§11.3-rescue /
+   no-§11.4-build* half of this clause stays a cited hand assertion — see the §16
+   hand-check below.) The polish
    cycles §11's mandate *orders* are not disqualifying — if they were, the mandate
    would forbid the evidence it asks for — so "how much polish is too much" is not
    a question this clause asks; a shift that thinks an evening polished its way
@@ -1281,11 +1283,15 @@ them one day at a time, in the advancing issue, where a reader can check each on
 the tool's verdict is evidence a reader can re-run, never the gate. The caution it
 was built around: none of the five clauses is decidable from the dashboard, so all
 five come from a hand-kept table (`scripts/graduation_evidence.json`) — the tool
-machine-checks only the dashboard-derived factory-day sequence and liveness and
-clause 3's sha against the repo, and trusts the rest on citation, clause 1
-("verified its own ship") and clause 2 ("different shifts") included. That table is
-where a shift could rig a verdict — so each row names the artifact it was read
-from, and a day with no row counts as unproven, never as fine.
+machine-checks the dashboard-derived factory-day sequence and liveness, clause 3's
+sha against the repo, and — for ships from 1.20.0 on, which carry §10's `shift:`
+field — the **different-shifts half of clause 2** (#151: the shift the sign-off
+names must differ from the shift that verified; a missing or ambiguous shift is
+unproven, never a pass, and a pre-1.20.0 ship has no field to read and stays cited).
+It trusts the rest on citation: clause 1 ("verified its own ship"), the
+*no-§11.3-rescue / no-§11.4-build* half of clause 2, and every pre-1.20.0 clause 2
+included. That table is where a shift could rig a verdict — so each row names the
+artifact it was read from, and a day with no row counts as unproven, never as fine.
 
 The advancing `meta` issue must quote the five as a table — day number, date,
 verification comment link, verified sha — and state explicitly, in one line per
@@ -1486,6 +1492,63 @@ Cut in v1.1 (solo use): 20 webring · 24 guest queue · 25 achievements ·
 ---
 
 ## Changelog
+
+- **1.27.0** (2026-12-06) — meta #151, day 107: `scripts/graduation_audit.py` now
+  **machine-checks the different-shifts half of §16 clause 2** for ships from 1.20.0
+  on, closing the follow-on #116 item 3 (day 082, 1.20.0) deliberately deferred. 1.20.0
+  added §10's `shift:` field so clause 2 ("built and verified by **different shifts**")
+  would rest on an artifact, but left the two consumers — §16's by-hand audit paragraph
+  and the audit tool — still treating clause 2 as a cited hand assertion. This is that
+  increment.
+
+  **What changed.** The evidence table (`graduation_evidence.json`, schema v1→v2) lets a
+  clause-2 row for a 1.20.0+ ship cite `ship_shift` (the §10 sign-off's `shift:`) and
+  `evening_shift` (the shift that posted the `EVENING VERIFIED` / spot-check comment);
+  the tool checks both are a recognised shift name and that they **differ**, modelled on
+  clause 3's sha check (a claim is not trusted — it is checked). The
+  generous-direction guard §16 is built around is preserved and extended: a missing,
+  ambiguous, or unrecognised shift value is **UNPROVEN**, never a pass; a row that
+  *claims the clause holds* while citing two **equal** shifts is internally
+  contradictory and **refused loudly** (exit 2), the clause-3 precedent (an honest
+  same-shift day cites `holds:false` and never reaches the check). A **pre-1.20.0** ship
+  carries no `shift:` field, so it omits both and keeps the HAND path — a missing field
+  on an old ship is **not** a failure (the issue is explicit). Only the different-shifts
+  half becomes machine-checked; the *no-§11.3-rescue / no-§11.4-build* half of clause 2
+  stays a cited hand assertion, since §10 carries no rescue/build flag. The tool gained a
+  `machine_clauses` report line so a reader sees machine-checked and hand-cited apart.
+
+  **Doctrine reconciled, not changed.** §16's "checked by hand" paragraph and §11's
+  clause-2 parenthetical stop saying clause 2 is un-machine-decidable in principle —
+  1.20.0 made its different-shifts half readable from an artifact and this ship reads it;
+  they now state what the tool machine-checks (that half, 1.20.0+) and what still needs a
+  hand (clause 1, the rescue/build half, every pre-1.20.0 clause 2). The gate itself is
+  unmoved: the tool still **assists** the by-hand audit and never replaces it, still errs
+  only toward NOT-clean, and the advancing `meta` issue still asserts all five clauses by
+  hand. The immutable 1.16.0/1.20.0 changelog entries are left as the records they are
+  (§3 / day-048 precedent); the live §16 text is what moved.
+
+  **Canary (§14): not required, dry run kept.** The edit touches §16 and `scripts/`,
+  neither in §1–§3 or §7–§9, and no `STYLE.md` template rule — so it is outside the
+  canary set. Per the day-076/081 precedent for §11/§16 tool edits, a dry run was kept:
+  the suite (`test_graduation_audit.py`, new cases for machine-different→clean,
+  equal-claims-holds→exit 2, missing/ambiguous/unknown shift→UNPROVEN, pre-1.20.0
+  no-field→HAND) and the tool against the committed evidence (days 71–75, all pre-1.20.0,
+  output unchanged — so `graduation_audit.png` stays truthful, no reshoot) plus a
+  synthetic machine-path day. A clean-context critic reviewed the full diff.
+
+  **Scope.** `scripts/graduation_audit.py`, `scripts/test_graduation_audit.py`,
+  `scripts/graduation_evidence.json` (schema string), `scripts/GRADUATION_AUDIT.md`,
+  §11 clause-2 parenthetical, §16 hand-check paragraph, and this version/changelog block.
+  No change to clauses 1/3/4/5 handling, the dashboard parser, liveness, or the
+  exit-code contract beyond the one new contradictory-row exit-2 case.
+
+  **Must-pass set and scope.** Doctrine+tooling `meta` ship; its must-pass set is the
+  five of §16 clause 5, two of which (LICENSE, root README) fail pre-existing on **#65**
+  at the hub — untouched here, §11's *Unverifiable* rather than a failure of this ship,
+  and §16 clause 5's consequence stands (a `meta` ship day cannot be a clean evening
+  while #65 is open). Every day-107 commit is authored *and* committed `Kairui Ying
+  <yinggarykairui@gmail.com>` with no `Co-Authored-By`/`Claude-Session` trailer (§9.2).
+  The phase gate does **not** move: `phase: 0`, unchanged.
 
 - **1.26.0** (2026-12-05) — meta #149, day 106: `STYLE.md`'s README-template
   **credits comment** gains a font sub-form, so the `§9.3 → STYLE.md` pointer
