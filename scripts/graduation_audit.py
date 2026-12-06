@@ -15,11 +15,15 @@ governs (§16) — it *assists* it, and it is built to fail only ever toward
 NOT-clean: it refuses loudly on corrupt input (a dropped row, a malformed sha, a
 truncated table) and prints GRADUATES only on a live run of five artifact-cited
 clean evenings. What it cannot machine-verify — cross-repo shas it cannot clone,
-and clauses 1, 2, 4 and 5 — it trusts on the evidence table's citation and flags
-HAND; those remain the by-hand audit's to confirm. It is honest about that line:
-machine-confirmed is the dashboard-derived sequence and liveness and a factory-hub
-sha against the repo; everything else is cited hand-assertion, never silently
-accepted corruption.
+clauses 1, 4 and 5, and the *no-§11.3-rescue / no-§11.4-build* half of clause 2 —
+it trusts on the evidence table's citation and flags HAND; those remain the by-hand
+audit's to confirm. It is honest about that line: machine-confirmed is the
+dashboard-derived sequence and liveness, a factory-hub sha against the repo, and —
+for ships from 1.20.0 on, which carry §10's `shift:` field — the *different-shifts*
+half of clause 2 (#151: the shift the sign-off names vs the shift that verified must
+differ; a missing/ambiguous shift is UNPROVEN, never a pass; a pre-1.20.0 ship has no
+field to read and stays HAND). Everything else is cited hand-assertion, never
+silently accepted corruption.
 
 What is decidable from the dashboard alone (committed, machine-checkable): the
 factory-day sequence, same-date collapse, calendar gaps / trailing zero days, and
@@ -60,6 +64,7 @@ REQUIRED_CLAUSES = (
 )
 RUN_LENGTH_REQUIRED = 5  # §16: five consecutive clean evenings
 SHA_RE = re.compile(r"[0-9a-f]{40}")  # §10: shas are written in full, 40 chars
+VALID_SHIFTS = ("noon", "evening")  # §10 shift: field / §11 evening comment (#151)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")  # strict: 2026-8-27 does not match
 # Line/paragraph separators and vertical controls that str.splitlines() breaks on
 # but CommonMark/GFM do NOT (GFM breaks only on \n, \r, \r\n). One of these embedded
@@ -393,14 +398,15 @@ UNPROVEN = "UNPROVEN"
 
 
 class DayVerdict:
-    __slots__ = ("day", "date", "status", "reasons", "hand_clauses")
+    __slots__ = ("day", "date", "status", "reasons", "hand_clauses", "machine_clauses")
 
     def __init__(self, day, date_):
         self.day = day
         self.date = date_
         self.status = UNPROVEN
-        self.reasons = []        # human-readable notes
-        self.hand_clauses = []   # clauses accepted on cited hand assertion (not machine-verified)
+        self.reasons = []          # human-readable notes
+        self.hand_clauses = []     # clauses accepted on cited hand assertion (not machine-verified)
+        self.machine_clauses = []  # clauses (or clause halves) the tool machine-checked (#151)
 
 
 def evaluate_day(factory_day, evidence_by_day, owner_login, repo_dir):
@@ -459,8 +465,15 @@ def evaluate_day(factory_day, evidence_by_day, owner_login, repo_dir):
                     "(git unavailable) — unproven, not accepted"
                 )
                 continue
-        if name == "2_different_shifts" and c.get("hand_asserted", True):
-            verdict.hand_clauses.append(name)
+        if name == "2_different_shifts":
+            sig = _check_clause2_shifts(c, factory_day, verdict)
+            if sig == "unproven":
+                has_unproven = True
+                verdict.reasons.append(
+                    "clause 2_different_shifts: a shift field is missing, ambiguous, or "
+                    "not a recognised shift name — unproven, not accepted"
+                )
+                continue
 
     if has_false:
         verdict.status = NOT_CLEAN
@@ -469,6 +482,74 @@ def evaluate_day(factory_day, evidence_by_day, owner_login, repo_dir):
     else:
         verdict.status = CLEAN
     return verdict
+
+
+def _check_clause2_shifts(clause, factory_day, verdict):
+    """§16 clause 2: built and verified by DIFFERENT shifts. Machine-check the
+    different-shifts half for ships that carry §10's `shift:` field (#151).
+
+    1.20.0 (#116 item 3) added a `shift:` field to §10's sign-off, which — with the
+    evening comment's own shift — makes the *different-shifts* half of clause 2
+    decidable from an artifact rather than a run's memory of its own night. This is
+    the follow-on increment (#151) that teaches the tool to read it. The model is
+    clause 3's sha check: an evidence row may cite the two shift values, and the tool
+    checks them rather than trusting a bare `holds`.
+
+    A row for a 1.20.0+ ship carries `ship_shift` (the §10 sign-off's `shift:` field,
+    `noon`|`evening`) and `evening_shift` (the shift that posted the EVENING VERIFIED
+    / spot-check comment). Returns:
+
+      "machine" — both present, a recognised shift name, and DIFFERENT: the
+                  different-shifts half is machine-checked. The OTHER half of clause 2
+                  — the evening's comment records no §11.3 rescue and no §11.4 build —
+                  stays a cited hand assertion (§10 carries no rescue/build flag), so
+                  the clause is only *partly* machine-verified and this is flagged.
+      "hand"    — the row supplies NEITHER shift field: a pre-1.20.0 sign-off that
+                  predates the field. The issue is explicit that these stay HAND/cited
+                  and a missing field on an old ship is NOT a failure — accepted on
+                  citation and flagged, exactly as before this increment.
+      "unproven"— the field path is in use but a shift value is missing, ambiguous, or
+                  not a recognised shift name: never a pass. This is the
+                  generous-direction guard §16 and #151 require — a check that cannot
+                  run must fail toward NOT-clean, never toward a silent pass.
+
+    Raises AuditError (exit 2) for a row that CLAIMS the clause holds while citing two
+    EQUAL shifts: an internally contradictory / rigged row (an honest same-shift day
+    sets holds:false and never reaches here, since this runs only when holds is True).
+    This mirrors clause 3, where a claimed-hold clause the one machine check
+    contradicts is refused loudly, never counted — refusing on corruption is exactly
+    what keeps the tool from ever being wrong in the generous direction.
+    """
+    ship = clause.get("ship_shift")
+    evening = clause.get("evening_shift")
+    # Neither field present: the pre-1.20.0 hand path, unchanged from before #151.
+    if ship is None and evening is None:
+        if not clause.get("hand_asserted", True):
+            # A row that explicitly set hand_asserted:false yet gave no shifts can be
+            # neither machine-checked nor read as a cited hand assertion -> unproven.
+            return "unproven"
+        verdict.hand_clauses.append(
+            "2_different_shifts (pre-1.20.0: no shift: field to read — verify by hand)"
+        )
+        return "hand"
+    # The field path is in use (at least one shift given). Both must be present and a
+    # recognised shift name, or the different-shifts half cannot be decided -> unproven.
+    if (not isinstance(ship, str) or ship not in VALID_SHIFTS
+            or not isinstance(evening, str) or evening not in VALID_SHIFTS):
+        return "unproven"
+    if ship == evening:
+        raise AuditError(
+            f"day {factory_day.ship_day:03d} clause 2 claims to hold but the sign-off "
+            f"shift and the verifying shift are the same ({ship!r}): the same shift both "
+            f"built/finished and verified it (§6: no role grades its own work; §16 clause "
+            f"2). An honest same-shift day cites holds:false; this row is contradictory. "
+            f"Refusing."
+        )
+    verdict.machine_clauses.append(
+        "2_different_shifts (ship=%s != verify=%s, machine-checked; "
+        "no-§11.3-rescue/no-§11.4-build half still hand-cited)" % (ship, evening)
+    )
+    return "machine"
 
 
 def _check_clause3_sha(clause, factory_day, repo_dir, verdict):
@@ -612,8 +693,14 @@ def run_audit(dashboard_path, evidence_path, today_override, repo_dir, out):
         note = ""
         if v.reasons:
             note = "  — " + "; ".join(v.reasons)
-        elif v.hand_clauses:
-            note = "  — hand-cited: " + "; ".join(v.hand_clauses)
+        else:
+            bits = []
+            if v.machine_clauses:
+                bits.append("machine-checked: " + "; ".join(v.machine_clauses))
+            if v.hand_clauses:
+                bits.append("hand-cited: " + "; ".join(v.hand_clauses))
+            if bits:
+                note = "  — " + " | ".join(bits)
         multi = f" (+{len(fd.rows) - 1} same-date row)" if len(fd.rows) > 1 else ""
         print(f"  day {fd.ship_day:03d} {fd.date}  {mark}{multi}{note}", file=out)
     print("", file=out)
