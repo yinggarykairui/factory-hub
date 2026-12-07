@@ -1,7 +1,7 @@
 MANUAL.md — The Build Factory
 
 ```yaml
-manual_version: 1.27.0
+manual_version: 1.28.0
 status: live             # flipped by the genesis run (issue #17)
 phase: 0                 # see §16 Phase gates
 owner: <yinggarykairui>
@@ -692,13 +692,14 @@ evening can confirm — is untouched, and §11 says so itself.
 Boot per §2, then:
 
 1. **Today `verified`?** Nothing to do. Exit quietly.
-2. **Today `shipped`?** Spot-check: demo link loads, README screenshot exists,
+2. **Today `shipped`?** Spot-check (its four sub-checks are detailed in **§11.6**):
+   demo link loads, README screenshot exists,
    gitleaks clean, and one further must-pass rubric line — drawn at random from
    the lines that apply to this ship *less what this spot-check has already
    tested* (the gitleaks line, the screenshot clause of the README line, and —
    on a web ship — the demo-link line) — re-tested. Pass → relabel `verified`.
    Fail → treat as mid-flight,
-   below. (The verification-debt paragraph's fourth sub-check restricts its draw
+   below. (§11.6's fourth sub-check restricts its draw
    the same way and for the same reason — three draws in seven would otherwise
    re-run a check already done; this is the one draw rule, stated in both
    places.)
@@ -797,166 +798,176 @@ this, and the permission would be dead on the page.
   run's own knowledge of what it did tonight.
 - Epic increments are **not** debt candidates: §11's own epic form covers them,
   and their `verified` label waits for the epic to close.
-- §11.2's four sub-checks land in **two scopes**. A sub-check **applies** when
-  the ship's kind calls for it — a CLI has no deploy half. It is **available**
-  when this shift can actually run it; an applying sub-check that is unavailable
-  is recorded as such and never read as a failure. *Repo-scope*, against a clone
-  at the shipped sha: `screenshot.png` present and referenced by the README;
-  gitleaks clean over history, with a control built from randomly generated
-  values asserted to fire **before** the clean result is read; **and the fourth
-  sub-check's §8 line, exercised against that same clone** — a browser-needing
-  line (loads/runs without errors, survives garbage, phone width) by serving the
-  clone locally and driving this shift's **own headless browser** where it has one
-  (the *available* framing above governs when it does not), which is a
-  different channel from the `github.io` egress deploy-scope needs and #136
-  blocks. *Deploy-scope*
-  asks one question — **is the live page the tree under test?** — and answers it
-  with the clone and `WebFetch`, which is the only channel to `github.io` this
-  shift has. Neither reading names an outcome; both record a result the ordered
-  list below reads.
 
-  1. **Nothing newer exists.** In the clone, `git rev-parse origin/HEAD` against
-     the sha under test — or, where the repo's Pages source is another branch or
-     a `/docs` root, that ref instead; the inference is about the tree Pages
-     builds from, not about `main` as such. Equal → what Pages serves cannot be
-     *newer* than the tree under test, because there is nothing newer. Not equal
-     → the deploy half is **unavailable**; record that and run the rest of the
-     checks anyway.
-  2. **Nothing older is being served.** `WebFetch` the demo URL with a
-     cache-buster and read the rendering for a **marker** — a literal that the
-     *previous* ship's tree did not have. Step 1 rules out anything newer, the
-     marker rules out anything older than the commit that introduced it. **That
-     is an interval, not a point**: a deploy stale by a few commits *within the
-     day's own range* satisfies both, and this check does not exclude it. It
-     excludes the thing that matters, another factory day's tree. A rendering
-     alone would exclude nothing: `WebFetch` gives a rendering rather than a
-     status code, so "it loaded" is the weakest of the four sub-checks and the
-     marker is what makes it a check.
-
-     **And what it buys is bounded.** `LESSONS.md` records the ceiling of this
-     transport: it converts to markdown, so it *"proves the right document is
-     served and cannot prove the app runs."* Deploy-scope certifies **which tree
-     `github.io` serves**. Whether that tree works in a browser is not observable
-     from here, and a block that says otherwise is claiming more than it has.
-
-  **Do not settle step 1 from the Pages API.** `LESSONS.md` records
-  `/pages/builds/latest` reporting a build sha that `/deployments` and the live
-  page both contradicted — on `sprite-stamp`, the repo this bullet keeps using as
-  its example — so *built* is not *served*. §11 uses the API plane freely to
-  write its outcomes; what it does not do is accept a Pages or deployments
-  reading as **evidence** about a tree. The dashboard's **Slug column** names
-  every ship to every repo, so it predicts step 1's answer before you look. It is
-  never the evidence; step 1 is.
-
-  **Never run that reasoning backwards from the marker.** A marker the sha under
-  test introduced can *survive* a later increment to the same page: of the eleven
-  literals day 020's `sprite-stamp` renders, **all eleven** are still rendered by
-  day 039's tree. A shift that finds one present and concludes the deploy is
-  current has a licensed route to exactly the irreversible `verified` this rule
-  exists to prevent. Presence proves the string was never deleted, and nothing
-  else.
-
-  **Deriving the marker.** From the day's own diff, never guessed:
-  `git diff <previous ship's sha>..<sha> -- <the files Pages serves>`, take a
-  short literal the diff adds, and confirm it with `git grep -F` at `<sha>`
-  (present) and at the previous ship's sha (absent). The literal has to **survive
-  the markdown conversion**, which is a narrower set than "text in the file": the
-  `<title>`, the meta description, and text in the DOM all come back — a fetch of
-  `noise-poster` returned its six DOM text literals verbatim — while CSS, comments,
-  other attributes, and **anything drawn into a canvas** do not. A page whose
-  entire content is canvas-drawn returns its title and meta description and
-  nothing else, and its marker has to come from those.
-
-  Two cases need no distinguishing literal and are not failures: a repo's
-  **first** ship has no earlier tree to be told apart from, and a day whose diff
-  changes nothing that survives the conversion leaves an older tree returning the
-  same text, so there is nothing for a marker to distinguish. In both, any
-  surviving literal will do. **And if the day's diff changes nothing that
-  survives and the tree offers no literal at all, step 2 is *unavailable*, not
-  failed** — the difference between a check that could not run and a check that
-  found something wrong, which is the difference between a Skip and a Fail
-  against a sound ship. Say which case applied.
-
-  A ship with **no** deploy — a CLI, a doctrine-only `meta` ship — runs the repo
-  half only, and says so.
-- The fourth sub-check re-tests **one §8 must-pass line, drawn at random from
-  the lines that apply to this ship, less what §11.2 has already tested.** That
-  subtraction is narrower than it looks: §11.2 retires the gitleaks line, the
-  demo-link line, and only the *screenshot clause* of §8's README line —
-  README-is-truthful and says-how-to-run stay in the draw, and on a six-week-old
-  ship they are the two likeliest to have rotted. Named, not numbered: §8 is an
-  unnumbered list, and an insertion into it would silently re-map a numbered
-  draw.
-
-  **Exercised against the shipped tree, never the live deploy — so its draw pool
-  is not *further* restricted beyond §11.2's own subtraction.** The drawn line is
-  re-tested in *repo-scope*, against the clone at the shipped sha: the same scope
-  the first three sub-checks' repo half uses, and — by §6's playtester — the same
-  tree and the same local headless browser noon grades these very lines with at
-  build time. *Deploy-scope* (steps 1 and 2 above) separately and solely carries
-  the other question — which tree `github.io` serves — so the fourth sub-check
-  never re-asks it and is never hostage to the egress #136 blocks. This settles
-  the two readings #122 records, in favour of the one consistent with the
-  section's existing structure: a line is **available** when this shift can
-  exercise it against that local clone, and the browser-needing lines — loads/runs
-  without errors, survives garbage input, usable at phone width — are therefore
-  available **whenever the shift has a local headless browser to drive the served
-  clone**, which the cloud environment provides. (Verified at this edit: a served
-  clone of a shipped web build loads with zero console errors, resizes to 320 px
-  with zero horizontal overflow, and survives null bytes, injected markup and
-  key-mashing with zero new errors — none of it reaching `github.io`.) The
-  2026-09-06 evening's "three of five web draws need a browser this shift does not
-  have" conflated two channels — *reaching* `github.io` (blocked, #136, a
-  deploy-scope matter) with *driving a local browser against a served clone*
-  (available) — so the pool is **not** trimmed: every §8 line left after §11.2's
-  own subtraction is exercisable against the shipped tree, the demo-link line
-  having already been retired to deploy-scope. A line is *unavailable* here only
-  where this shift genuinely cannot exercise it against the clone — recorded as
-  such, never read as a failure (the scope rule above), the residual case being a
-  future shift that has no browser at all.
-
-  **What this does and does not buy — because #122's title is about
-  *payability*.** It fixes the *scope* question, not the web-debt yield #118 item
-  6 measured, and those are different. Item 6's **premise** was false (the browser
-  exists); its **conclusion** — web debt is largely unpayable today — still holds,
-  now for the reason #136 records rather than the one item 6 gave. A web ship's
-  Pass needs *every applicable* sub-check to have run, and its deploy-scope
-  demo-link line is #136-blocked, so the outcome order below (*"a web ship whose
-  deploy half is unavailable cannot Pass… its demo-link line would be untested and
-  the `verified` is irreversible"*) still makes it a **Skip**. This edit does not
-  move that: it corrects *why* the three browser lines were thought unavailable, it
-  does not make a web ship verifiable while #136 stands. What it buys is the CLI,
-  `meta`, and (in a #136-resolved world) web fourth-sub-check draws that the "no
-  browser" reading wrongly forfeited.
-
-  **Why this is not the generosity §16 rejects — stated honestly, not by
-  denial.** Relative to the 2026-09-06 reading those three draws were *Skips*
-  (recorded unavailable), and this edit makes a sound ship's draw on them an earned
-  *Pass* — so it is a change, not "nothing." It is not a **generous** change in
-  §16's sense (passing what should fail): these are build-time/local lines by §8's
-  own nature, graded by §6's playtester against a locally-served clone, so the
-  clone is their native target and a Pass against it is the strong test noon runs,
-  not a weaker substitute. The honest residual, named rather than hidden: routing
-  loads/runs, garbage and phone-width permanently to the *local* clone means a ship
-  that works locally but diverges on the live deploy (a build-step or asset-path
-  difference — real only for the `job`-lane builds §13 exempts, since the default
-  stack has no build step and serves the tree byte-for-byte) has those lines Passed
-  while deploy-scope *"cannot prove the app runs"* (the `LESSONS.md` ceiling). No
-  single line then checks live runtime. That gap is pre-existing in §11.2's
-  repo/deploy scope split; this edit cements which scope owns these lines and so
-  should say so, which is what this paragraph does.
-
-Four outcomes. **Eligibility decides first; sub-check results decide the rest.**
+**§11.6 — The spot-check procedure.** The debt check's procedure, promoted here
+from the bullet it was nested in, in five stages a shift can jump between:
+*Eligibility*, *Repo-scope*, *Deploy-scope*, *the draw*, and *Outcomes*. §11.2's
+own spot-check of today's ship runs the same four sub-checks against it.
 
 **Eligibility, before anything is run.** Every gate above must hold: the build
 issue is identified unambiguously, the shipped sha is recoverable, the ship is
 not one of the relabel-owed (days 004–010), not already `verified`, not an epic
 increment, and not one this shift had a hand in. A gate that fails makes the
-ship a **Skip** on the spot — run no sub-checks, write nothing. The four lines
-below are about sub-check *results* and cannot reach past this: without it, a
+ship a **Skip** on the spot — run no sub-checks, write nothing. The four outcome
+lines below are about sub-check *results* and cannot reach past this: without it, a
 relabel-owed ship whose sub-checks all pass would land on line 4 and be
 relabelled `verified`, which is the unrecoverable mislabel the gates exist to
 prevent.
+
+§11.2's four sub-checks land in **two scopes**. A sub-check
+**applies** when the ship's kind calls for it — a CLI has no deploy half. It is
+**available** when this shift can actually run it; an applying sub-check that is
+unavailable is recorded as such and never read as a failure.
+
+**Repo-scope.** Against a clone at the shipped sha: `screenshot.png` present and
+referenced by the README; gitleaks clean over history, with a control built from
+randomly generated values asserted to fire **before** the clean result is read;
+**and the fourth sub-check's §8 line, exercised against that same clone** — a
+browser-needing line (loads/runs without errors, survives garbage, phone width)
+by serving the clone locally and driving this shift's **own headless browser**
+where it has one (the *available* framing above governs when it does not), which
+is a different channel from the `github.io` egress deploy-scope needs and #136
+blocks.
+
+**Deploy-scope.** It asks one question — **is the live page the tree under
+test?** — and answers it with the clone and `WebFetch`, which is the only channel
+to `github.io` this shift has. Neither reading names an outcome; both record a
+result the ordered list below reads.
+
+1. **Nothing newer exists.** In the clone, `git rev-parse origin/HEAD` against
+   the sha under test — or, where the repo's Pages source is another branch or
+   a `/docs` root, that ref instead; the inference is about the tree Pages
+   builds from, not about `main` as such. Equal → what Pages serves cannot be
+   *newer* than the tree under test, because there is nothing newer. Not equal
+   → the deploy half is **unavailable**; record that and run the rest of the
+   checks anyway.
+2. **Nothing older is being served.** `WebFetch` the demo URL with a
+   cache-buster and read the rendering for a **marker** — a literal that the
+   *previous* ship's tree did not have. Step 1 rules out anything newer, the
+   marker rules out anything older than the commit that introduced it. **That
+   is an interval, not a point**: a deploy stale by a few commits *within the
+   day's own range* satisfies both, and this check does not exclude it. It
+   excludes the thing that matters, another factory day's tree. A rendering
+   alone would exclude nothing: `WebFetch` gives a rendering rather than a
+   status code, so "it loaded" is the weakest of the four sub-checks and the
+   marker is what makes it a check.
+
+   **And what it buys is bounded.** `LESSONS.md` records the ceiling of this
+   transport: it converts to markdown, so it *"proves the right document is
+   served and cannot prove the app runs."* Deploy-scope certifies **which tree
+   `github.io` serves**. Whether that tree works in a browser is not observable
+   from here, and a block that says otherwise is claiming more than it has.
+
+**Do not settle step 1 from the Pages API.** `LESSONS.md` records
+`/pages/builds/latest` reporting a build sha that `/deployments` and the live
+page both contradicted — on `sprite-stamp`, the repo this bullet keeps using as
+its example — so *built* is not *served*. §11 uses the API plane freely to
+write its outcomes; what it does not do is accept a Pages or deployments
+reading as **evidence** about a tree. The dashboard's **Slug column** names
+every ship to every repo, so it predicts step 1's answer before you look. It is
+never the evidence; step 1 is.
+
+**Never run that reasoning backwards from the marker.** A marker the sha under
+test introduced can *survive* a later increment to the same page: of the eleven
+literals day 020's `sprite-stamp` renders, **all eleven** are still rendered by
+day 039's tree. A shift that finds one present and concludes the deploy is
+current has a licensed route to exactly the irreversible `verified` this rule
+exists to prevent. Presence proves the string was never deleted, and nothing
+else.
+
+**Deriving the marker.** From the day's own diff, never guessed:
+`git diff <previous ship's sha>..<sha> -- <the files Pages serves>`, take a
+short literal the diff adds, and confirm it with `git grep -F` at `<sha>`
+(present) and at the previous ship's sha (absent). The literal has to **survive
+the markdown conversion**, which is a narrower set than "text in the file": the
+`<title>`, the meta description, and text in the DOM all come back — a fetch of
+`noise-poster` returned its six DOM text literals verbatim — while CSS, comments,
+other attributes, and **anything drawn into a canvas** do not. A page whose
+entire content is canvas-drawn returns its title and meta description and
+nothing else, and its marker has to come from those.
+
+Two cases need no distinguishing literal and are not failures: a repo's
+**first** ship has no earlier tree to be told apart from, and a day whose diff
+changes nothing that survives the conversion leaves an older tree returning the
+same text, so there is nothing for a marker to distinguish. In both, any
+surviving literal will do. **And if the day's diff changes nothing that
+survives and the tree offers no literal at all, step 2 is *unavailable*, not
+failed** — the difference between a check that could not run and a check that
+found something wrong, which is the difference between a Skip and a Fail
+against a sound ship. Say which case applied.
+
+A ship with **no** deploy — a CLI, a doctrine-only `meta` ship — runs the repo
+half only, and says so.
+
+**The draw.** The fourth sub-check re-tests **one §8 must-pass line, drawn at
+random from the lines that apply to this ship, less what §11.2 has already
+tested.** That subtraction is narrower than it looks: §11.2 retires the gitleaks
+line, the demo-link line, and only the *screenshot clause* of §8's README line —
+README-is-truthful and says-how-to-run stay in the draw, and on a six-week-old
+ship they are the two likeliest to have rotted. Named, not numbered: §8 is an
+unnumbered list, and an insertion into it would silently re-map a numbered
+draw.
+
+**Exercised against the shipped tree, never the live deploy — so its draw pool
+is not *further* restricted beyond §11.2's own subtraction.** The drawn line is
+re-tested in *repo-scope*, against the clone at the shipped sha: the same scope
+the first three sub-checks' repo half uses, and — by §6's playtester — the same
+tree and the same local headless browser noon grades these very lines with at
+build time. *Deploy-scope* (steps 1 and 2 above) separately and solely carries
+the other question — which tree `github.io` serves — so the fourth sub-check
+never re-asks it and is never hostage to the egress #136 blocks. This settles
+the two readings #122 records, in favour of the one consistent with the
+section's existing structure: a line is **available** when this shift can
+exercise it against that local clone, and the browser-needing lines — loads/runs
+without errors, survives garbage input, usable at phone width — are therefore
+available **whenever the shift has a local headless browser to drive the served
+clone**, which the cloud environment provides. (Verified at this edit: a served
+clone of a shipped web build loads with zero console errors, resizes to 320 px
+with zero horizontal overflow, and survives null bytes, injected markup and
+key-mashing with zero new errors — none of it reaching `github.io`.) The
+2026-09-06 evening's "three of five web draws need a browser this shift does not
+have" conflated two channels — *reaching* `github.io` (blocked, #136, a
+deploy-scope matter) with *driving a local browser against a served clone*
+(available) — so the pool is **not** trimmed: every §8 line left after §11.2's
+own subtraction is exercisable against the shipped tree, the demo-link line
+having already been retired to deploy-scope. A line is *unavailable* here only
+where this shift genuinely cannot exercise it against the clone — recorded as
+such, never read as a failure (the scope rule above), the residual case being a
+future shift that has no browser at all.
+
+**What this does and does not buy — because #122's title is about
+*payability*.** It fixes the *scope* question, not the web-debt yield #118 item
+6 measured, and those are different. Item 6's **premise** was false (the browser
+exists); its **conclusion** — web debt is largely unpayable today — still holds,
+now for the reason #136 records rather than the one item 6 gave. A web ship's
+Pass needs *every applicable* sub-check to have run, and its deploy-scope
+demo-link line is #136-blocked, so the outcome order below (*"a web ship whose
+deploy half is unavailable cannot Pass… its demo-link line would be untested and
+the `verified` is irreversible"*) still makes it a **Skip**. This edit does not
+move that: it corrects *why* the three browser lines were thought unavailable, it
+does not make a web ship verifiable while #136 stands. What it buys is the CLI,
+`meta`, and (in a #136-resolved world) web fourth-sub-check draws that the "no
+browser" reading wrongly forfeited.
+
+**Why this is not the generosity §16 rejects — stated honestly, not by
+denial.** Relative to the 2026-09-06 reading those three draws were *Skips*
+(recorded unavailable), and this edit makes a sound ship's draw on them an earned
+*Pass* — so it is a change, not "nothing." It is not a **generous** change in
+§16's sense (passing what should fail): these are build-time/local lines by §8's
+own nature, graded by §6's playtester against a locally-served clone, so the
+clone is their native target and a Pass against it is the strong test noon runs,
+not a weaker substitute. The honest residual, named rather than hidden: routing
+loads/runs, garbage and phone-width permanently to the *local* clone means a ship
+that works locally but diverges on the live deploy (a build-step or asset-path
+difference — real only for the `job`-lane builds §13 exempts, since the default
+stack has no build step and serves the tree byte-for-byte) has those lines Passed
+while deploy-scope *"cannot prove the app runs"* (the `LESSONS.md` ceiling). No
+single line then checks live runtime. That gap is pre-existing in §11.2's
+repo/deploy scope split; this edit cements which scope owns these lines and so
+should say so, which is what this paragraph does.
+
+**Outcomes.** Four outcomes. **Eligibility decides first** (the *Eligibility*
+stage above) **; sub-check results decide the rest.**
 
 **Then run every sub-check that is available** (*applies* and *available* are
 defined with the two scopes above), and read the list top to bottom, stopping at
@@ -1492,6 +1503,56 @@ Cut in v1.1 (solo use): 20 webring · 24 guest queue · 25 achievements ·
 ---
 
 ## Changelog
+
+- **1.28.0** (2026-12-07) — meta #152, day 108: §11's verification-debt spot-check
+  **procedure is promoted to a real §11.6 with five sub-headings** — *Eligibility ·
+  Repo-scope · Deploy-scope · The draw · Outcomes* — so a shift jumps to the stage it
+  is in instead of reading a flat bullet list to find a ~75-line deploy-scope procedure
+  nested inside one of its bullets (#118 item 2, day 043 #55; carved out at the day-083
+  ship, 1.21.0). The changelog's own earlier references to "a real §11.6 with
+  sub-headings" (1.21.0, 1.23.0) now resolve.
+
+  **Re-organization, not a rule change.** No sub-check, eligibility gate, outcome-order
+  line, or draw rule changes meaning — #152's binding constraint. The one positional
+  move: the *Eligibility* gate paragraph, which sat near the end of the procedure (inside
+  the four-outcome block), moves to the **front** of §11.6, where "eligibility decides
+  first" always said it belongs; the four-outcome block keeps a one-clause pointer back to
+  it. Everything else kept its order; the two debt bullets that held the procedure (the
+  two-scopes/deploy-steps bullet and the draw bullet) are de-bulleted into §11.6 prose, and
+  the five stages get bold lead-in sub-headings in the manual's existing style (no new
+  heading level — the file uses none). §11.2's spot-check gains a pointer to §11.6, and its
+  stale "the verification-debt paragraph's fourth sub-check" phrase is retargeted to
+  "§11.6's fourth sub-check." The debt paragraph and its candidate-selection bullets stay
+  where they are (debt-specific selection, not the shared procedure); "Every gate above"
+  in *Eligibility* still resolves to those bullets, now directly above §11.6.
+
+  **Verification.** (1) A word-frequency diff of the whole restructured region against the
+  original: every delta is an added heading word or a documented cosmetic change (two `-`
+  bullet markers removed, italic→bold on the *Repo-scope*/*Deploy-scope* leads, comma→period
+  casing, one added "outcome" for clarity, the moved *Eligibility* pointer) — **no prose
+  dropped**. (2) A cross-reference sweep: every `§11.1`–`§11.6` reference across the manual
+  resolves (§11.1–§11.5 unchanged, §11.6 new); the by-name targets other sections point at
+  ("§11.2's four sub-checks", "the two scopes", "the draw", "the four-outcome order", the
+  `EVENING SPOT-CHECK` block, §3's carve-out, §10, §16 clause 5) all still exist and keep
+  their names. (3) A clean-context critic read the restructured §11 against the original for
+  semantic identity, per #152's strong recommendation and the day-076/081 precedent for §11
+  tool/structure edits.
+
+  **Canary (§14): not required.** §11 is outside §1–§3 / §7–§9 and this touches no
+  `STYLE.md` template rule, so it is outside the canary set; the semantic-identity critic
+  above is the mitigation #152 asked for.
+
+  **Scope.** `MANUAL.md` §11 only (the §11.6 promotion, the *Eligibility* move, the five
+  sub-headings, the two §11.2 pointers), plus this version/changelog block and the
+  `manual_version` field. No `scripts/`, `STYLE.md`, or `agents/` change.
+
+  **Must-pass set and scope.** Doctrine-only `meta` ship; its must-pass set is the five of
+  §16 clause 5, two of which (LICENSE, root README) fail pre-existing on **#65** at the hub
+  — untouched here, §11's *Unverifiable* rather than a failure of this ship, and §16 clause
+  5's consequence stands (a `meta` ship day cannot be a clean evening while #65 is open).
+  Every day-108 commit is authored *and* committed `Kairui Ying <yinggarykairui@gmail.com>`
+  with no `Co-Authored-By`/`Claude-Session` trailer (§9.2). The phase gate does **not**
+  move: `phase: 0`, unchanged.
 
 - **1.27.0** (2026-12-06) — meta #151, day 107: `scripts/graduation_audit.py` now
   **machine-checks the different-shifts half of §16 clause 2** for ships from 1.20.0
