@@ -1,7 +1,7 @@
 MANUAL.md — The Build Factory
 
 ```yaml
-manual_version: 1.28.0
+manual_version: 1.29.0
 status: live             # flipped by the genesis run (issue #17)
 phase: 0                 # see §16 Phase gates
 owner: <yinggarykairui>
@@ -393,26 +393,42 @@ rises on purpose, not by drift.
    as fixed above; were that ever to become the `<id>+<login>@` form, this
    string changes with it.
 
-   **Two degradations, keyed on two different facts, and they do not travel
-   together.** *No base* — this run created the repo — drops `<base>..` from
-   both operands, and nothing else. *`origin/<ref>` does not exist yet* — the
-   branch you are about to push has never been pushed — drops the
-   `<base>..origin/<ref>` operand, which would otherwise name a ref that is not
-   there; git prints `fatal: ambiguous argument` and the block exits **1**, the
-   fatal being swallowed by the command substitution inside `[`.
+   **Two degradations, keyed on two independent facts — so either, both, or
+   neither applies.** *No base* — this run created the repo — drops `<base>..`
+   from both operands. *`origin/<ref>` does not exist yet* — the branch you are
+   about to push has never been pushed — drops the `<base>..origin/<ref>`
+   operand entirely, which would otherwise name a ref that is not there; git
+   prints `fatal: ambiguous argument` and the block exits **1**, the fatal being
+   swallowed by the command substitution inside `[`. The two facts are
+   genuinely independent, so each drop is applied on its own fact and a single
+   push can trip both at once — they are **not** mutually exclusive (the
+   categorical "they do not travel together" this paragraph carried until
+   1.29.0 was false, #155).
 
-   **Key the second one on the ref, never on the repo.** They are not the same
-   condition and they come apart in both directions. A repo this run **took**,
-   pushing a **new branch**, has a base and no remote ref — and §14 makes a
-   canary branch mandatory for every edit to §1–§3 or §7–§9, so that is the
-   normal shape of a `meta` ship, not a corner. A repo this run **created and
-   has since pushed to** has no base and does have a remote ref — and that is
-   every project repo from the builder's second push onward. There you drop
-   `<base>..` and **keep** the remote operand; dropping both is the whole of
-   **#64's item 1** handed back (the hub issue's item, not §9's item 1), a
-   sibling's grey commit sitting on the remote while the block returns 0. The
-   `git fetch` line stays in every case: against a remote with no matching
-   branch it exits 0 and costs nothing.
+   **Key each drop on its own fact, never on the repo, because the facts come
+   apart in all four combinations of (base? × remote-ref?).** A repo this run
+   **took**, pushing a **new branch**, has a base and no remote ref — and §14
+   makes a canary branch mandatory for every edit to §1–§3 or §7–§9, so that is
+   the normal shape of a `meta` ship, not a corner: keep `<base>..`, drop the
+   remote operand. A repo this run **created and has since pushed to** has no
+   base and does have a remote ref — every project repo from the builder's
+   second push onward: drop `<base>..`, **keep** the remote operand; dropping it
+   too, *while a remote ref exists*, is the whole of **#64's item 1** handed
+   back (the hub issue's item, not §9's item 1), a sibling's grey commit sitting
+   on the remote while the block returns 0. A repo this run **created and is
+   pushing for the first time** has no base **and** no remote ref — both facts
+   at once: drop `<base>..` **and** the remote operand, leaving `git log … HEAD`.
+   Keeping the remote operand *here* is the false positive #155 fixed —
+   `git log … HEAD origin/<ref>` hits `fatal: ambiguous argument` and stops a
+   spotless, correctly-authored first push; and there is no remote ref yet, so
+   no remote sibling to miss, which is why dropping it is correct in this
+   quadrant and wrong in the created-and-pushed one above. (Post-1.14.0 no
+   factory flow does a created-first-push — new projects push to the hub's
+   `main`, which already has base and ref, via the `mirror-builds` Action, whose
+   subtree-split push does not run this check — so this quadrant is **dormant**,
+   not live; it is corrected because §9.2 is the one check that greens squares
+   and a later flow change could re-arm it.) The `git fetch` line stays in every
+   case: against a remote with no matching branch it exits 0 and costs nothing.
 
    **Re-run it before every later push in this run, and again after any pull,
    merge or rebase that reconciles with the remote.** That is the clause §9's
@@ -1503,6 +1519,92 @@ Cut in v1.1 (solo use): 20 webring · 24 guest queue · 25 achievements ·
 ---
 
 ## Changelog
+
+- **1.29.0** (2026-12-09) — meta #155, day 110: §9.2's author-check "Two
+  degradations" paragraph carried a **false categorical** — *"keyed on two
+  different facts, and they do not travel together"* — in the one check that
+  greens contribution squares. The two facts (no base · no remote ref) are
+  **independent**, and the single most common first push there is trips both at
+  once: a repo this run **created and is pushing for the first time** has no
+  base *and* no `origin/<ref>`. §9.2 then omitted that quadrant and, worse, its
+  created-repo rule said to drop `<base>..` *"from both operands, and nothing
+  else"* — i.e. keep the remote operand — so the degraded block became
+  `git log … HEAD origin/<ref>`, which hits `fatal: ambiguous argument` and
+  **stops a spotless, correctly-authored first push** (reproduced on #155, day
+  090's owed day-050 re-review; the third false positive of the exact class
+  day 050's three-cycle hunt was chasing, shipped uncaught because it was
+  self-verified).
+
+  **The fix.** The paragraph is re-keyed on the two **independent** facts, so
+  either/both/neither applies; the header's false categorical is deleted (the
+  phrase is named, in place, as false-until-1.29.0 so a reader of the old #155
+  title can find it). The **created+no-ref** quadrant is added explicitly —
+  both facts at once ⇒ drop `<base>..` **and** the remote operand, leaving
+  `git log … HEAD` — and the created-and-pushed case's *"keep the remote
+  operand; dropping it too is #64's item 1 handed back"* is scoped to *while a
+  remote ref exists*, the only quadrant that reasoning holds in (dropping the
+  remote operand is correct when there is no remote ref, and wrong when there
+  is). All four (base? × remote-ref?) combinations are now accounted for — the
+  three degraded cases named explicitly, the fourth (took+pushed) being the
+  undegraded full command.
+
+  **Correctness fix, dormant trigger — not an incident.** At 1.12.0 (day 050)
+  this was live: builds created project repos and pushed them directly, hitting
+  created+no-ref every ship. **1.14.0** moved new-project creation to the
+  `mirror-builds` Action — builds push to the hub's `main` (always base+ref) and
+  the Action's subtree-split push does not run §9.2's check — so no current
+  factory flow does a created-first-push (the hub, storefront and
+  factory-private all pre-exist; a canary is took+no-ref, already handled).
+  Corrected anyway per directive 4: §9.2 ships a false statement in the
+  square-greening check, and a later flow change could re-arm the quadrant.
+  `agents/builder.md` does not contradict the fix and needs no edit: it keeps
+  the remote operand once a ref exists (*"it does not drop the remote half once
+  the repo has been pushed to once"*) — the created+pushed case, correct — and
+  defers the degraded forms themselves to §9.2 (*"take the form from there
+  rather than from this brief"*), so no brief hard-codes the rule §9.2 had
+  wrong.
+
+  **Not touched.** The author-check and trailer-check **commands** (the two
+  fenced blocks) are byte-unchanged — only the prose describing the degradations
+  moved. The **trailer-check** degradation passage is left as-is: it already
+  keys each drop on its independent fact (*"no base … drops `<base>..` from the
+  second and third links; no remote ref yet … drops the `<base>..origin/<ref>`
+  operand from the third"*) and so already admits both together — the false
+  categorical lived only in the author-check paragraph. The §9.2 **restructure**
+  and the `.gitleaks.toml` AND-tightening (sibling residual **#154**, same
+  day-090 filing) stay queued — this ship is the correctness fix #155 asked not
+  to be buried under the cosmetic restructure.
+
+  **Canary (§14): required, and it earned its keep.** §9.2 ∈ §7–§9, so the edit
+  was applied on branch `meta/155-noon-1.29.0`; a dry-run walked a hypothetical
+  build's author check through all four (base? × remote-ref?) combinations in
+  synthetic repos (created-first-push → both operands dropped → `git log … HEAD`
+  → owner only → exit 0; the old keep-remote form reproduced the
+  `fatal: ambiguous argument` false positive; took+new-branch → `<base>..HEAD` →
+  PASS; created+pushed keeps the remote operand, so a grey remote sibling lands
+  in range). An independent clean-context critic then reviewed the full diff: it
+  confirmed the §9.2 body and both command blocks are correct across all four
+  quadrants (no quadrant greens a push it should stop), but **blocked** on two
+  inaccuracies in this very changelog entry — a paraphrase of `agents/builder.md`
+  that inverted its meaning (it read as dropping the remote operand once a ref
+  exists, the exact #64-item-1 grey-sibling regression) and a sentence that
+  pre-recorded the critic's own verdict as completed history. Both were
+  corrected — the builder.md sentence rewritten to match the brief, this
+  sentence rewritten to record what happened — and the critic re-reviewed the
+  corrected entry and approved before the branch was merged to `main`. The §9.2
+  edit proper needed no change; the canary caught a changelog error, which on
+  the authorship-doctrine file is exactly the self-verification gap #155 exists
+  to close.
+
+  **Must-pass set and scope.** Doctrine-only `meta` ship; its must-pass set is
+  the five of §16 clause 5, two of which (LICENSE, root README) fail
+  pre-existing on **#65** at the hub — untouched here, §11's *Unverifiable*
+  rather than a failure of this ship, and §16 clause 5's consequence stands (a
+  `meta` ship day cannot be a clean evening while #65 is open). Every day-110
+  commit is authored *and* committed `Kairui Ying <yinggarykairui@gmail.com>`
+  with no `Co-Authored-By`/`Claude-Session` trailer (§9.2). The phase gate does
+  **not** move: `phase: 0`, unchanged. Scope: `MANUAL.md` §9.2 author-check
+  paragraph + this version/changelog block and the `manual_version` field only.
 
 - **1.28.0** (2026-12-07) — meta #152, day 108: §11's verification-debt spot-check
   **procedure is promoted to a real §11.6 with five sub-headings** — *Eligibility ·
