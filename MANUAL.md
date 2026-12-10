@@ -1,7 +1,7 @@
 MANUAL.md — The Build Factory
 
 ```yaml
-manual_version: 1.29.0
+manual_version: 1.30.0
 status: live             # flipped by the genesis run (issue #17)
 phase: 0                 # see §16 Phase gates
 owner: <yinggarykairui>
@@ -430,6 +430,43 @@ rises on purpose, not by drift.
    and a later flow change could re-arm it.) The `git fetch` line stays in every
    case: against a remote with no matching branch it exits 0 and costs nothing.
 
+   **The three degraded blocks, printed — so a shift copies a block rather than
+   hand-deleting substrings from the full one** (#131 item 2, #154). The prose
+   above says *which* operand each quadrant drops; these are the results, each
+   the author-check block with exactly that drop applied, `<base>` and `<ref>`
+   still substituted wherever they survive. The owner-address literal is
+   identical in every form — the note under the full block governs them all — and
+   the trailer-check block below degrades by the **same** rule (drop the same
+   operands from its own `<base>..HEAD <base>..origin/<ref>` range), so it is not
+   re-printed here.
+
+   *Created, remote ref exists* (drop `<base>..` from both operands):
+
+   ```
+   git fetch -q origin \
+   && [ -n "$(git log --format=%H HEAD)" ] \
+   && [ "$(git log --format='%an <%ae>%n%cn <%ce>' HEAD origin/<ref> | sort -u)" = "Kairui Ying <yinggarykairui@gmail.com>" ]
+   ```
+
+   *Took the repo, pushing a new branch* (drop the `<base>..origin/<ref>` operand):
+
+   ```
+   git fetch -q origin \
+   && [ -n "$(git log --format=%H <base>..HEAD)" ] \
+   && [ "$(git log --format='%an <%ae>%n%cn <%ce>' <base>..HEAD | sort -u)" = "Kairui Ying <yinggarykairui@gmail.com>" ]
+   ```
+
+   *Created and pushing for the first time* (drop both, leaving `git log … HEAD`):
+
+   ```
+   git fetch -q origin \
+   && [ -n "$(git log --format=%H HEAD)" ] \
+   && [ "$(git log --format='%an <%ae>%n%cn <%ce>' HEAD | sort -u)" = "Kairui Ying <yinggarykairui@gmail.com>" ]
+   ```
+
+   The fourth quadrant — took the repo and have already pushed to it — is the
+   **undegraded** block as printed above, both operands intact.
+
    **Re-run it before every later push in this run, and again after any pull,
    merge or rebase that reconciles with the remote.** That is the clause §9's
    *"in order"* header does not cover, and repeating an item is not reordering
@@ -468,9 +505,13 @@ rises on purpose, not by drift.
    Repair, for what is **not** yet pushed: set the two `git config` lines above
    first — `--reset-author` reads *this copy's* config, so a rebase before that
    rewrites the commits and still leaves the wrong author — then re-author from
-   `<start>`, the later of `<base>` and your last push; `--root` in its place
-   only when the repo has **neither** — this run created it and has not pushed
-   it yet:
+   `<start>`. **Resolve `<start>` by command, not by eye** (#131 item 3, #154):
+   `git rev-parse origin/<ref>` where the branch has been pushed; `<base>` where
+   it has not but the repo has one; `--root` in `<start>`'s place where the repo
+   has **neither** — this run created it and has not pushed it yet. *Later* means
+   by **ancestry**, not by clock: where a push exists `origin/<ref>` descends
+   from `<base>`, so the pushed tip is always the later of the two and the
+   command returns it; the two readings never diverge.
 
    ```
    git rebase <start> --rebase-merges --exec 'git commit --amend --reset-author --no-edit --allow-empty --date="$(git log -1 --format=%aD)"'
@@ -1519,6 +1560,37 @@ Cut in v1.1 (solo use): 20 webring · 24 guest queue · 25 achievements ·
 ---
 
 ## Changelog
+
+- **1.30.0** (2026-12-10) — meta #154 part 1, day 111: two §9.2 **precision**
+  additions, no behaviour change — the three fenced command blocks §9.2 already
+  carries (the author-check, the trailer-check, and the repair rebase) are all
+  **byte-unchanged** (md5-identical), this edit only adds. (1)
+  **Item #131/2** — the three *degraded* author-check blocks, until now described
+  only in prose ("drop `<base>..`", "drop the `<base>..origin/<ref>` operand", or
+  both), are now **printed** as ready-to-paste forms, one per quadrant (created +
+  remote-ref → drop `<base>..` from both operands; took + new branch → drop the
+  remote operand; created + first push → drop both, `git log … HEAD`), so the
+  20:00 shift copies a block instead of hand-deleting substrings from the
+  ~130-char line; the trailer-check degrades by the same rule and is not
+  re-printed. (2) **Item #131/3** — `<start>` (the repair base) gets an **exact
+  command** — `git rev-parse origin/<ref>` where pushed, `<base>` where not,
+  `--root` where neither — and *later* is pinned to **ancestry, not clock** (the
+  pushed tip descends from `<base>`, so it is always the later where a push
+  exists). Canary (§9.2 ∈ §7–§9): branch `meta/154-noon-1.30.0`, a per-quadrant
+  synthetic dry-run (each printed block exits 0 for an owner-authored commit and
+  non-zero for a wrong author; the undegraded block is the took+pushed form), and
+  an independent clean-context critic over the edit **and the changelog prose**
+  (day-110 lesson, #155). **Carved to the #154 follow-up** (§4): item 1 (the §9.2
+  structural restructure — the "too long" headline, a rationale-extraction rewrite
+  of the section day 050's 2.92 marks as the factory's most error-prone), item 4
+  (the broad sentence-length pass, coupled to item 1), and item 6 (annotating the
+  superseded 1.11.0-check passages in `HANDOFF.md`/`dashboard/README.md`). **Item
+  5** (#131/6, the `-n` guard on a legitimately-empty day) is **confirmed moot and
+  not carried**: the checks run *before a push*, and §9.8's storefront step
+  commits only when `render_profile.py` output changed, so a no-op day yields no
+  commit → no push → the guarded check never runs. **Item 7** (`.gitleaks.toml`
+  AND-tightening) stays deferred — a behaviour change needing a real `gitleaks`
+  scan, and the cloud sandbox classifier-blocks the binary (confirmed this run).
 
 - **1.29.0** (2026-12-09) — meta #155, day 110: §9.2's author-check "Two
   degradations" paragraph carried a **false categorical** — *"keyed on two
