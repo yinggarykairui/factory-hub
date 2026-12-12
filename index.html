@@ -202,8 +202,14 @@
     for (var i = 0; i < lines.length; i++) {
       var ln = lines[i];
       if (ln.indexOf('**KPI:**') !== -1) {
-        renderKpi(ln.replace(/\*\*KPI:\*\*/, 'KPI —').replace(/\*/g, '').trim());
-        sawKpi = true;
+        // §9.8 prepends each new KPI block at the TOP of the section (newest
+        // first), so the first '**KPI:**' line met is the current one. Render
+        // it and ignore the older blocks below -- a last-wins render showed the
+        // oldest block (#162). First-wins matches the newest-at-top convention.
+        if (!sawKpi) {
+          renderKpi(ln.replace(/\*\*KPI:\*\*/, 'KPI —').replace(/\*/g, '').trim());
+          sawKpi = true;
+        }
         continue;
       }
       if (ln.charAt(0) !== '|') continue;
@@ -257,8 +263,13 @@
       // the KPI line -- run it through the same inline renderer so a backticked
       // literal becomes <code>, not raw backticks (#147). Fed data, never HTML.
       var liner = document.createElement('p'); liner.className = 'liner'; appendInline(liner, pr.liner);
+      // Ledger type/tech are data, never HTML (§15) -- emit nodes, not innerHTML
+      // (the last data-as-HTML surface on the page, #162). type goes in a <b>,
+      // tech and rubric are text, so a '<' in a cell renders literally.
       var meta = document.createElement('p'); meta.className = 'meta';
-      meta.innerHTML = '<b>' + pr.type + '</b> · ' + pr.tech + (pr.rubric ? ' · rubric ' + pr.rubric.toFixed(2) : '');
+      var typeB = document.createElement('b'); typeB.textContent = pr.type;
+      meta.appendChild(typeB);
+      meta.appendChild(document.createTextNode(' · ' + pr.tech + (pr.rubric ? ' · rubric ' + pr.rubric.toFixed(2) : '')));
       var links = document.createElement('p'); links.className = 'links';
       if (pr.demo) { var d = document.createElement('a'); d.href = pr.demo; d.textContent = 'demo ↗'; links.appendChild(d); }
       if (pr.repo) { var r = document.createElement('a'); r.href = pr.repo; r.textContent = 'repo'; links.appendChild(r); }
