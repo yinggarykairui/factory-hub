@@ -289,6 +289,8 @@ puts a lesson about earlier work in date order, not at the end.)
 
 - 2026-12-12 — a dashboard row one-liner must not contain the literal `**KPI:**` marker: `index.html` selects KPI lines by `indexOf('**KPI:**')`, so a day-row that *describes* the KPI renderer is rendered AS the KPI and dropped from the index — the day-113 #162 row did exactly this until reworded to `KPI:`. The fix that makes the renderer pick the FIRST `KPI:` block (newest-at-top, #162) also makes the first stray marker win, so render the dashboard end-to-end in a headless browser after any §9.8 edit, not just the code change.
 
+- 2026-12-12 — a *web* `meta` ship (a Pages-served hub-page edit like `index.html`, not a doctrine-only MANUAL edit) takes §8's **seven**-line web must-pass set, not the doctrine-only meta's five: the phone-width and Pages-demo lines both apply, so the evening §11.2 spot-check exercises the browser lines (loads-without-errors, survives-garbage, phone-width) against a **locally-served clone at the shipped sha** — a different channel from the #136-blocked `github.io` egress — while the demo-link line stays #136-*unavailable* and the README/LICENSE lines #65-*fail*, so it lands **UNVERIFIABLE**, not verified. Days 110–111 were doctrine-only meta (five lines, no page to drive at all); day 113 (#162, the hub dashboard renderer) is the first web `meta` ship evening-verified, and which branch of §16 clause 5 applies is decided by whether the `meta` edit ships a Pages-served page, not by the dashboard's `type` column.
+
 ---
 
 ## Old-slot map — day 048, 2026-09-12 ([#62](https://github.com/yinggarykairui/factory-hub/issues/62))
