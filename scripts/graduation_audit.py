@@ -22,8 +22,11 @@ dashboard-derived sequence and liveness, a factory-hub sha against the repo, and
 for ships from 1.20.0 on, which carry §10's `shift:` field — the *different-shifts*
 half of clause 2 (#151: the shift the sign-off names vs the shift that verified must
 differ; a missing/ambiguous shift is UNPROVEN, never a pass; a pre-1.20.0 ship has no
-field to read and stays HAND). Everything else is cited hand-assertion, never
-silently accepted corruption.
+field to read and stays HAND). Which ships are "1.20.0+" is read from the **day
+number** (1.20.0 shipped day 082, #116; manual_version only rises, §14), not a
+self-declared field, so a 1.20.0+ row that omits the shift fields is UNPROVEN rather
+than silently taking the hand path (#163). Everything else is cited hand-assertion,
+never silently accepted corruption.
 
 What is decidable from the dashboard alone (committed, machine-checkable): the
 factory-day sequence, same-date collapse, calendar gaps / trailing zero days, and
@@ -65,6 +68,13 @@ REQUIRED_CLAUSES = (
 RUN_LENGTH_REQUIRED = 5  # §16: five consecutive clean evenings
 SHA_RE = re.compile(r"[0-9a-f]{40}")  # §10: shas are written in full, 40 chars
 VALID_SHIFTS = ("noon", "evening")  # §10 shift: field / §11 evening comment (#151)
+# §10's `shift:` field became mandatory at manual 1.20.0 (#116 item 3), which shipped
+# day 082. Because manual_version only ever increases (§14), every ship from this day
+# on carries the field, so a clause-2 row for such a ship MUST supply ship_shift/
+# evening_shift — it may not take the pre-1.20.0 hand path (#163). The day number is
+# authoritative: it is cross-checked against the dashboard (liveness/consecutiveness),
+# so unlike a self-declared manual_version it cannot be evaded by omitting a field.
+SHIFT_FIELD_FIRST_DAY = 82  # 1.20.0 / #116 — first factory day whose sign-off carries shift:
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")  # strict: 2026-8-27 does not match
 # Line/paragraph separators and vertical controls that str.splitlines() breaks on
 # but CommonMark/GFM do NOT (GFM breaks only on \n, \r, \r\n). One of these embedded
@@ -467,6 +477,16 @@ def evaluate_day(factory_day, evidence_by_day, owner_login, repo_dir):
                 continue
         if name == "2_different_shifts":
             sig = _check_clause2_shifts(c, factory_day, verdict)
+            if sig == "unproven_missing_120":
+                has_unproven = True
+                verdict.reasons.append(
+                    f"clause 2_different_shifts: day {factory_day.ship_day:03d} is a 1.20.0+ "
+                    f"ship (day >= {SHIFT_FIELD_FIRST_DAY}, where §10's shift: field became "
+                    f"mandatory — #116) but the row carries no ship_shift/evening_shift, so the "
+                    f"different-shifts half cannot be machine-checked and a 1.20.0+ row may not "
+                    f"fall back to the pre-1.20.0 hand path — unproven, not accepted (#163)"
+                )
+                continue
             if sig == "unproven":
                 has_unproven = True
                 verdict.reasons.append(
@@ -504,10 +524,18 @@ def _check_clause2_shifts(clause, factory_day, verdict):
                   — the evening's comment records no §11.3 rescue and no §11.4 build —
                   stays a cited hand assertion (§10 carries no rescue/build flag), so
                   the clause is only *partly* machine-verified and this is flagged.
-      "hand"    — the row supplies NEITHER shift field: a pre-1.20.0 sign-off that
-                  predates the field. The issue is explicit that these stay HAND/cited
-                  and a missing field on an old ship is NOT a failure — accepted on
-                  citation and flagged, exactly as before this increment.
+      "hand"    — the row supplies NEITHER shift field AND the ship predates the field
+                  (day < SHIFT_FIELD_FIRST_DAY): a pre-1.20.0 sign-off. The issue is
+                  explicit that these stay HAND/cited and a missing field on an old ship
+                  is NOT a failure — accepted on citation and flagged, exactly as before
+                  this increment.
+      "unproven_missing_120"
+                — the row supplies NEITHER shift field but the ship is 1.20.0+
+                  (day >= SHIFT_FIELD_FIRST_DAY), so it carries §10's `shift:` field and
+                  the row must supply it. #163: without this a 1.20.0+ row could omit the
+                  fields and silently take the hand path, evading #151's machine check.
+                  Never a pass — the generous-direction guard, keyed on the authoritative
+                  (dashboard-cross-checked) day number rather than a self-declared version.
       "unproven"— the field path is in use but a shift value is missing, ambiguous, or
                   not a recognised shift name: never a pass. This is the
                   generous-direction guard §16 and #151 require — a check that cannot
@@ -522,8 +550,18 @@ def _check_clause2_shifts(clause, factory_day, verdict):
     """
     ship = clause.get("ship_shift")
     evening = clause.get("evening_shift")
-    # Neither field present: the pre-1.20.0 hand path, unchanged from before #151.
+    # Neither field present.
     if ship is None and evening is None:
+        # #163: a 1.20.0+ ship (day >= SHIFT_FIELD_FIRST_DAY) carries §10's `shift:`
+        # field, so its row MUST supply the shifts. Without this gate such a row could
+        # omit them and silently take the pre-1.20.0 hand path, evading the machine
+        # check #151 added — the soft spot #163 names. The day number is authoritative
+        # (dashboard-cross-checked) and cannot be evaded by omitting a self-declared
+        # version field, so this is stronger than carrying manual_version on the row.
+        # It can only move a verdict toward NOT-clean, never toward a silent pass.
+        if factory_day.ship_day >= SHIFT_FIELD_FIRST_DAY:
+            return "unproven_missing_120"
+        # Pre-1.20.0: no field to read, the hand path, unchanged from before #151.
         if not clause.get("hand_asserted", True):
             # A row that explicitly set hand_asserted:false yet gave no shifts can be
             # neither machine-checked nor read as a cited hand assertion -> unproven.
