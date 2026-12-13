@@ -606,8 +606,9 @@ class TestClause2RequiresFieldsFor120Ships(Harness):
 
     def test_boundary_day_081_still_hand_and_can_graduate(self):
         """The cutoff is exact: a run ending on day 081 (< 082) is pre-1.20.0 and keeps the
-        HAND path with no shift fields — so the seeded days 71-75 (all < 082) are
-        unaffected. (Checklist 3, regression guard.)"""
+        HAND path with no shift fields. The real seeded days 71-75 are also all < 082, so
+        they stay on the hand path too — the unchanged real-repo NOT-YET verdict confirms
+        it; this synthetic run pins the 081/082 boundary. (Checklist 3, regression guard.)"""
         dtext, ev, today = self._run_through(81)  # last five days 077-081, all < 082
         code, out = self.run_audit(dtext, ev, today=today)
         self.assertEqual(code, 0, out)
