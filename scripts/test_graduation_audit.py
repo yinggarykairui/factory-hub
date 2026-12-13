@@ -554,6 +554,68 @@ class TestClause2MachineCheck(Harness):
         self.assertNotIn("machine-checked: 2_different_shifts", out)
 
 
+class TestClause2RequiresFieldsFor120Ships(Harness):
+    """#163: a 1.20.0+ ship (day >= SHIFT_FIELD_FIRST_DAY = 082, where 1.20.0/#116 made
+    §10's shift: field mandatory) carries the field, so its clause-2 row MUST supply
+    ship_shift/evening_shift. Before this fix such a row could omit them and silently
+    take the pre-1.20.0 HAND path, evading #151's machine check. The requirement is keyed
+    on the day number — which is cross-checked against the dashboard — not a self-declared
+    manual_version, so there is no omission that evades it, and it can only ever move a
+    verdict toward NOT-clean."""
+
+    def _run_through(self, last_day, tail_machine=False):
+        """A contiguous dashboard days 001..last_day (the parser requires the sequence to
+        start at 001, as the real dashboard does), every day a clean CLI evening. The last
+        five days' clause-2 rows are machine when tail_machine=True, else the default hand
+        clauses (no shift fields). Returns (dashboard_text, evidence_obj, today)."""
+        import datetime
+        rows, days = [], {}
+        d0 = datetime.date(2026, 6, 1)
+        tail = set(range(last_day - 4, last_day + 1))
+        for dn in range(1, last_day + 1):
+            d = d0 + datetime.timedelta(days=dn - 1)
+            rows.append((dn, d.isoformat(), "git-mood"))
+            c = clean_clauses()
+            if tail_machine and dn in tail:
+                c["2_different_shifts"] = _machine_clause2()
+            days[dn] = c
+        today = (d0 + datetime.timedelta(days=last_day - 1)).isoformat()
+        return dashboard(rows), evidence(days), today
+
+    def test_120_ship_without_shift_fields_is_unproven(self):
+        """The #163 hole, closed: a day >= 082 whose clause-2 row omits the shift fields
+        is UNPROVEN (fail toward NOT-clean), not a silent hand pass. The trailing run ends
+        on day 086, whose row has no shift fields, so it cannot be clean. (Checklist 2.)"""
+        dtext, ev, today = self._run_through(86)  # hand clauses -> days 082-086 no fields
+        code, out = self.run_audit(dtext, ev, today=today)
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("GRADUATES", out)
+        self.assertIn("1.20.0+", out)
+        self.assertIn("#163", out)
+        # Not misreported as the pre-1.20.0 hand path or the partial-field case.
+        self.assertNotIn("a shift field is missing, ambiguous", out)
+
+    def test_120_ship_with_shift_fields_still_graduates(self):
+        """A day >= 082 that DOES carry valid differing shift fields is machine-checked
+        and still graduates — the requirement bites only on omission. (Checklist 1.)"""
+        dtext, ev, today = self._run_through(86, tail_machine=True)
+        code, out = self.run_audit(dtext, ev, today=today)
+        self.assertEqual(code, 0, out)
+        self.assertIn("GRADUATES", out)
+        self.assertIn("machine-checked: 2_different_shifts", out)
+
+    def test_boundary_day_081_still_hand_and_can_graduate(self):
+        """The cutoff is exact: a run ending on day 081 (< 082) is pre-1.20.0 and keeps the
+        HAND path with no shift fields — so the seeded days 71-75 (all < 082) are
+        unaffected. (Checklist 3, regression guard.)"""
+        dtext, ev, today = self._run_through(81)  # last five days 077-081, all < 082
+        code, out = self.run_audit(dtext, ev, today=today)
+        self.assertEqual(code, 0, out)
+        self.assertIn("GRADUATES", out)
+        self.assertIn("hand-cited: 2_different_shifts (pre-1.20.0", out)
+        self.assertNotIn("1.20.0+", out)
+
+
 class TestCli(Harness):
     def test_help_documents_exit_codes(self):
         """Done-checklist 2: --help is accurate about the exit-code contract."""
