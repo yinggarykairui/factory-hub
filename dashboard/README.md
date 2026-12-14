@@ -493,6 +493,8 @@ actually shows the committer half, prints that one line too. The branch
 [`meta/42-authorship-per-clone`](https://github.com/yinggarykairui/factory-hub/tree/meta/42-authorship-per-clone)
 carries the §14 canary; `main` fast-forwarded, nothing rewritten.*
 
+***Editorial annotation — day-115 noon (#165 item 6), not part of this day-028 account (§3).*** *The single-range check this narrative records (`f5c89f1..454746b | sort -u`, the 1.7.x form) is since **superseded by §9.2** (current `MANUAL.md`): the author check now reads a **dual range** — the run's own `<base>..HEAD` **and** `<base>..origin/<ref>` — because a one-copy range cannot see a sibling clone's already-pushed commit, which a non-fast-forward reconcile then lands on `main` behind a check that has already run (1.12.0+). A parallel trailer check now also bans `Co-Authored-By:`/`Claude-Session:`, and the repair rebase carries `--rebase-merges`, `--allow-empty` and a preserved author `--date`. This note points a reader doing authorship archaeology at §9.2 for the current forms; the day-028 account above is left exactly as it was.*
+
 *The new rule was blind in the same place the old one was, for one cycle. 1.6.0 checked `HEAD` and could not
 see an earlier grey commit; the first draft of 1.7.0 checked **one working copy's** range and could not see
 another copy's. Measured end to end: a builder subagent pushes a commit authored

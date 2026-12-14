@@ -2726,6 +2726,21 @@ carried into every copy, never re-taken. Repair is `git rebase <start> --exec 'g
 push — `--root` only when there is neither. Ban-the-subagent-from-cloning is still a valid
 tactic; it is no longer the doctrine, and it is no longer sufficient on its own.
 
+> **Editorial annotation — day-115 noon (#165 item 6), not part of the 2026-08-21 account above (§3).**
+> The check and repair *forms* this entry prescribes are themselves now **superseded by §9.2**
+> (current `MANUAL.md`); follow §9.2, not the single commands quoted here. Two things changed after
+> 1.7.2: (1) the author check is now a **dual-range** test —
+> `git log --format='%an <%ae>%n%cn <%ce>' <base>..HEAD <base>..origin/<ref> | sort -u` behind a
+> `git fetch -q origin` and an `-n` guard that fails on an empty `<base>..HEAD` — because the
+> single-range `<base>..HEAD` form quoted above **cannot see a sibling clone's already-pushed
+> commit**, which a non-fast-forward reconcile then lands on `main` behind a check that already
+> ran — the dual range landed at 1.12.0 (#64 item 1). A parallel **trailer check** now also bans
+> `Co-Authored-By:`/`Claude-Session:`. (2) The repair carries three flags the bare `--exec` here
+> omits — `--rebase-merges --exec 'git commit --amend --reset-author --no-edit --allow-empty
+> --date="$(git log -1 --format=%aD)"'` — without which a repair linearizes merges, moves every
+> author date to the repair day, and stops mid-flight on an empty commit. See §9.2 for the full
+> rules, the three printed degraded blocks, and `<start>` resolved by command.
+
 **What tonight did.** Three critics on clean context against `454746b`, then three polish
 cycles, spot-check last. Re-verified independently: 18 commits over `f5c89f1..454746b`, one
 author *and* one committer, `Kairui Ying <yinggarykairui@gmail.com>`; `main` byte-identical
