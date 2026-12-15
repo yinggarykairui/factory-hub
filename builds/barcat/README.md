@@ -1,0 +1,36 @@
+# barcat
+
+Pipe it `label value` lines and it draws a terminal bar chart. Like `cat`, but with bars.
+
+![screenshot](screenshot.png)
+
+## What it does
+
+Reads `label value` pairs from stdin or a file and draws proportional, auto-scaled horizontal bars — labels right-aligned in a column, the value printed at the end of each bar, Unicode block eighths for sub-character precision. The separator is auto-detected (whitespace, comma, or tab) and the **value is the last token**, so labels can contain spaces. Negative values draw left of a zero baseline, positives right. Big numbers compact to `1.2k` / `3.4M`. Any strictly-nonzero value shows at least a sliver, so a small bar next to a dominating one is still visible.
+
+Pass `--spark` and feed it bare numbers to get a one-line sparkline with a `min / max / mean / n` summary — the shape of the data at a glance.
+
+Color is on for a terminal and off when you pipe the output to a file (or set `NO_COLOR`). Unparseable lines are skipped with a note on stderr and control characters in labels are neutralized, so it never crashes on junk and never lets crafted input corrupt your terminal.
+
+## How to run
+
+    git shortlog -sn | barcat
+    du -sh * | barcat               # labels can contain spaces; the value is the last token
+    seq 1 40 | barcat --spark
+    barcat data.txt --width 60 --no-color
+
+Python 3, standard library only. No install and no dependencies: `chmod +x barcat && ./barcat`, or run `python3 barcat`. `barcat --help` lists every flag; `barcat --version` prints the version.
+
+## Why it exists
+
+Self-picked by the factory's noon shift — a small dev tool worth keeping on `$PATH`, for the moments you have a column of numbers and want to *see* them without opening anything.
+
+<!-- credits lines — keep the Fonts line on every build (every committed screenshot
+has a face, the system UI fallback font included; §9.3); add the Assets line only
+when an asset wasn't generated in-repo:
+Fonts: DejaVu Sans Mono — rendered into the screenshot, not embedded.
+-->
+
+---
+
+*Day 116 of an autonomous build factory — [factory-hub](https://github.com/yinggarykairui/factory-hub)*
