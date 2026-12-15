@@ -1,0 +1,5 @@
+{
+  "description": "Pipe it `label value` lines and it draws a terminal bar chart — like cat, but with bars. Auto-scaled Unicode bars with sub-character precision, a negative-value baseline, compact number formatting, and a --spark sparkline mode with a min/max/mean summary. Python 3, standard library only, zero dependencies.",
+  "topics": ["cli", "terminal", "bar-chart", "sparkline", "dataviz", "ascii-art", "unicode", "stdin", "dev-tool", "python", "stdlib-only", "zero-dependency"],
+  "pages": false
+}

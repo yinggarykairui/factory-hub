@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""barcat — pipe it `label value` lines, get a terminal bar chart.
+
+Reads `label value` pairs from stdin or a file and draws proportional,
+auto-scaled horizontal bars. `--spark` turns a stream of bare numbers into a
+one-line sparkline. Standard library only; no dependencies, no build step.
+"""
+import argparse
+import math
+import os
+import sys
+import unicodedata
+
+__version__ = "1.0.0"
+
+# Eighth-width block elements, 0..8 cells filled. Index 0 is a space so a
+# fractional bar can show sub-character precision at its right edge.
+EIGHTHS = " ▏▎▍▌▋▊▉█"
+FULL_BLOCK = "█"
+# Sparkline ramp: eight rising bars. Low values map to the first glyph, high to
+# the last; a flat series maps every point to the middle of the ramp.
+SPARK = "▁▂▃▄▅▆▇█"
+
+# A small, legible palette (256-color ANSI). Bars cycle through it; it is only
+# ever emitted when color is enabled (see want_color).
+PALETTE = (39, 208, 170, 76, 214, 141, 203, 80)
+RESET = "\x1b[0m"
+DIM = "\x1b[2m"
+
+
+def display_width(s):
+    """Column width of a string in a monospace terminal.
+
+    East-Asian wide and fullwidth characters take two cells; zero-width
+    combining marks take none. Everything else is one. This keeps label
+    columns aligned when a label contains CJK or combining characters.
+    """
+    w = 0
+    for ch in s:
+        if unicodedata.combining(ch):
+            continue
+        if unicodedata.east_asian_width(ch) in ("W", "F"):
+            w += 2
+        else:
+            w += 1
+    return w
+
+
+def pad_left(s, width):
+    """Right-align s in a field `width` columns wide, measured in display cells."""
+    gap = width - display_width(s)
+    return (" " * gap if gap > 0 else "") + s
+
+
+def format_number(x):
+    """Compact a number for display: 1200 -> '1.2k', 3.4e6 -> '3.4M', -5 -> '-5'.
+
+    Integers below 1000 print without a decimal point; values with a fractional
+    part print trimmed of trailing zeros. NaN/inf never reach here (filtered at
+    parse time), but are handled defensively.
+    """
+    if math.isnan(x):
+        return "nan"
+    if math.isinf(x):
+        return "inf" if x > 0 else "-inf"
+    neg = x < 0
+    a = abs(x)
+    for limit, suffix in ((1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k")):
+        if a >= limit:
+            val = a / limit
+            # one decimal unless it rounds to a whole number
+            s = f"{val:.1f}".rstrip("0").rstrip(".")
+            return ("-" if neg else "") + s + suffix
+    # below 1000
+    if a == int(a):
+        return ("-" if neg else "") + str(int(a))
+    s = f"{a:.3f}".rstrip("0").rstrip(".")
+    return ("-" if neg else "") + s
+
+
+def bar_cells(fraction, width):
+    """Render a bar `fraction` (0..1) of `width` cells wide, with eighth-cell
+    precision at the tip. Returns a string of exactly the drawn glyphs (no
+    padding). fraction is clamped to [0, 1]."""
+    if width <= 0 or fraction <= 0:
+        return ""
+    fraction = min(1.0, fraction)
+    total_eighths = round(fraction * width * 8)
+    # floor: any strictly-nonzero value shows at least the thinnest sliver, so a
+    # small value next to a dominating one is still visible (its number is
+    # printed regardless). fraction==0 already returned above.
+    if total_eighths == 0:
+        total_eighths = 1
+    full = total_eighths // 8
+    rem = total_eighths % 8
+    out = FULL_BLOCK * full
+    if rem:
+        out += EIGHTHS[rem]
+    # never exceed width columns
+    return out[:width] if len(out) > width else out
+
+
+def sparkline(values):
+    """Map a list of numbers to a string over the SPARK ramp, one glyph each."""
+    if not values:
+        return ""
+    lo = min(values)
+    hi = max(values)
+    span = hi - lo
+    out = []
+    for v in values:
+        if span == 0:
+            idx = len(SPARK) // 2
+        else:
+            idx = int((v - lo) / span * (len(SPARK) - 1) + 0.5)
+            idx = max(0, min(len(SPARK) - 1, idx))
+        out.append(SPARK[idx])
+    return "".join(out)
+
+
+def sanitize_label(label):
+    """Replace C0 control characters and DEL with '?' so a crafted label cannot
+    corrupt the terminal (embedded escapes, null bytes, carriage returns). Tabs
+    become a single space. Printable text, including Unicode, is left intact."""
+    out = []
+    for ch in label:
+        o = ord(ch)
+        if ch == "\t":
+            out.append(" ")
+        elif o < 0x20 or o == 0x7F:
+            out.append("?")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def parse_pairs(lines):
+    """Parse `label value` lines into (rows, skipped).
+
+    rows is a list of (label, float). The value is the LAST whitespace/comma/tab
+    token on the line, so labels may contain spaces. A line whose last token is
+    not a finite number is skipped and its reason recorded in `skipped`.
+    Blank lines are ignored silently.
+    """
+    rows = []
+    skipped = []
+    for raw in lines:
+        line = raw.rstrip("\n").rstrip("\r")
+        stripped = line.strip()
+        if not stripped:
+            continue
+        # split on commas first if present, else whitespace; take last token
+        if "," in stripped:
+            parts = [p.strip() for p in stripped.split(",") if p.strip() != ""]
+        else:
+            parts = stripped.split()
+        if len(parts) < 2:
+            skipped.append((line, "no value"))
+            continue
+        token = parts[-1]
+        try:
+            val = float(token)
+        except ValueError:
+            skipped.append((line, "value not a number"))
+            continue
+        if math.isnan(val) or math.isinf(val):
+            skipped.append((line, "value not finite"))
+            continue
+        # the label is everything before the value token
+        if "," in stripped:
+            label = ",".join(stripped.split(",")[:-1]).strip()
+        else:
+            label = stripped[: stripped.rfind(token)].strip()
+        if label == "":
+            label = token  # a bare number becomes its own label
+        rows.append((sanitize_label(label), val))
+    return rows, skipped
+
+
+def parse_numbers(lines):
+    """Parse a stream of bare numbers (whitespace or newline separated)."""
+    nums = []
+    skipped = []
+    for raw in lines:
+        for tok in raw.replace(",", " ").split():
+            try:
+                v = float(tok)
+            except ValueError:
+                skipped.append((tok, "not a number"))
+                continue
+            if math.isnan(v) or math.isinf(v):
+                skipped.append((tok, "not finite"))
+                continue
+            nums.append(v)
+    return nums, skipped
+
+
+def colorize(text, code, enabled):
+    if not enabled:
+        return text
+    return f"\x1b[38;5;{code}m{text}{RESET}"
+
+
+def render_bars(rows, width, color):
+    """Render bar rows to a list of output lines.
+
+    Layout per line: [right-aligned label] [space] [bar] [space] [value].
+    With negatives present, a zero baseline column separates left and right
+    bars so positive and negative magnitudes are comparable at a glance.
+    """
+    if not rows:
+        return []
+    labels = [r[0] for r in rows]
+    values = [r[1] for r in rows]
+    label_w = max(display_width(l) for l in labels)
+    val_strs = [format_number(v) for v in values]
+    val_w = max(len(s) for s in val_strs)
+
+    has_neg = any(v < 0 for v in values)
+    # chrome = label + 2 spaces + value + a little breathing room
+    chrome = label_w + 1 + 1 + val_w + 1
+    bar_area = max(8, width - chrome)
+
+    out = []
+    if has_neg:
+        max_pos = max((v for v in values if v > 0), default=0.0)
+        max_neg = max((-v for v in values if v < 0), default=0.0)
+        scale = max(max_pos, max_neg) or 1.0
+        half = max(3, bar_area // 2)
+        for i, (label, v) in enumerate(rows):
+            code = PALETTE[i % len(PALETTE)]
+            if v >= 0:
+                left = " " * half
+                right = bar_cells(v / scale, half)
+                right = right + " " * (half - display_width(right))
+                bar = left + "┃" + colorize(right, code, color)
+            else:
+                mag = bar_cells(-v / scale, half)
+                mag_pad = " " * (half - display_width(mag)) + colorize(mag, code, color)
+                # left-growing bar: pad then glyphs, right-anchored to baseline
+                bar = mag_pad + "┃" + " " * half
+            line = f"{pad_left(label, label_w)} {bar} {val_strs[i]}"
+            out.append(line.rstrip())
+    else:
+        max_val = max(values) if values else 0.0
+        scale = max_val or 1.0
+        for i, (label, v) in enumerate(rows):
+            code = PALETTE[i % len(PALETTE)]
+            frac = (v / scale) if scale else 0.0
+            bar = bar_cells(frac, bar_area)
+            out.append(f"{pad_left(label, label_w)} {colorize(bar, code, color)} {val_strs[i]}".rstrip())
+    return out
+
+
+def render_spark(nums, color):
+    if not nums:
+        return []
+    line = sparkline(nums)
+    line = colorize(line, PALETTE[0], color)
+    lo, hi = min(nums), max(nums)
+    mean = sum(nums) / len(nums)
+    summary = (
+        f"min {format_number(lo)}  max {format_number(hi)}  "
+        f"mean {format_number(mean)}  n {len(nums)}"
+    )
+    if color:
+        summary = f"{DIM}{summary}{RESET}"
+    return [line, summary]
+
+
+def want_color(args):
+    if args.no_color:
+        return False
+    if os.environ.get("NO_COLOR") is not None:
+        return False
+    if args.color:
+        return True
+    return sys.stdout.isatty()
+
+
+def terminal_width(default=80):
+    try:
+        return os.get_terminal_size(sys.stdout.fileno()).columns
+    except (OSError, ValueError):
+        try:
+            return int(os.environ.get("COLUMNS", "")) or default
+        except ValueError:
+            return default
+
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        prog="barcat",
+        description="Pipe it `label value` lines, get a terminal bar chart.",
+        epilog=(
+            "examples:\n"
+            "  git shortlog -sn | barcat\n"
+            "  du -sh * | barcat\n"
+            "  seq 1 40 | barcat --spark\n"
+            "  barcat data.txt --width 60 --no-color\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("file", nargs="?", help="read from this file instead of stdin")
+    p.add_argument(
+        "--spark",
+        action="store_true",
+        help="treat input as a stream of bare numbers and draw a one-line sparkline",
+    )
+    p.add_argument(
+        "-w", "--width", type=int, default=None,
+        help="bar-chart width in columns (default: terminal width, else 80); "
+             "ignored with --spark, which draws one glyph per number",
+    )
+    p.add_argument("--no-color", action="store_true", help="never emit ANSI color")
+    p.add_argument(
+        "--color", action="store_true",
+        help="force color even when output is not a terminal",
+    )
+    p.add_argument("--version", action="version", version=f"barcat {__version__}")
+    return p
+
+
+def read_lines(path):
+    if path is None:
+        return sys.stdin.read().splitlines(keepends=True)
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        return fh.readlines()
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    color = want_color(args)
+
+    try:
+        lines = read_lines(args.file)
+    except OSError as e:
+        print(f"barcat: cannot read {args.file}: {e.strerror}", file=sys.stderr)
+        return 2
+
+    width = args.width if args.width else terminal_width()
+    if width < 8:
+        width = 8
+
+    if args.spark:
+        nums, skipped = parse_numbers(lines)
+        if not nums:
+            print("barcat: no numbers on input", file=sys.stderr)
+            return 1
+        for line in render_spark(nums, color):
+            print(line)
+        if skipped:
+            print(f"barcat: skipped {len(skipped)} non-numeric token(s)", file=sys.stderr)
+        return 0
+
+    rows, skipped = parse_pairs(lines)
+    if not rows:
+        if skipped:
+            print(
+                f"barcat: no usable `label value` lines ({len(skipped)} skipped). "
+                "Each line needs a trailing number; try --spark for bare numbers.",
+                file=sys.stderr,
+            )
+        else:
+            print("barcat: no input", file=sys.stderr)
+        return 1
+    for line in render_bars(rows, width, color):
+        print(line)
+    if skipped:
+        print(f"barcat: skipped {len(skipped)} unparseable line(s)", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        # downstream closed the pipe (e.g. `| head`); exit quietly
+        try:
+            sys.stdout.close()
+        except Exception:
+            pass
+        os._exit(0)
+    except KeyboardInterrupt:
+        os._exit(130)
