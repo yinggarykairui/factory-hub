@@ -3,7 +3,9 @@
 
 Reads `label value` pairs from stdin or a file and draws proportional,
 auto-scaled horizontal bars. `--spark` turns a stream of bare numbers into a
-one-line sparkline. Standard library only; no dependencies, no build step.
+one-line sparkline; `--hist` bins a stream of bare numbers into a frequency
+chart; `--log` scales bar lengths logarithmically. Standard library only; no
+dependencies, no build step.
 """
 import argparse
 import math
@@ -11,7 +13,12 @@ import os
 import sys
 import unicodedata
 
-__version__ = "1.0.1"
+__version__ = "1.1.0"
+
+# Upper bound on histogram bin count. More bins than this never read as a
+# chart in a terminal and would only print thousands of near-empty rows from
+# an absurd `--bins`. Clamped in main().
+MAX_BINS = 1000
 
 # Upper bound on chart width. A bar chart wider than this is never a real
 # terminal — an absurd `--width` (or a runaway $COLUMNS) would otherwise make
@@ -124,6 +131,73 @@ def sparkline(values):
     return "".join(out)
 
 
+def auto_bins(n):
+    """A sane default bin count for `n` numbers: about sqrt(n), clamped so a
+    tiny sample isn't over-binned and a huge one doesn't flood the terminal."""
+    b = round(math.sqrt(n)) if n > 0 else 1
+    return max(1, min(b, MAX_BINS))
+
+
+def histogram(nums, bin_count):
+    """Bin `nums` into `bin_count` equal-width linear bins over [min, max].
+
+    Returns a list of (label, count) rows ready for render_bars. Each label is
+    the bin's half-open range `[lo, hi)`; the last bin is closed `[lo, hi]` so
+    the maximum value has a home. When every value is identical there is no
+    range to divide, so a single bin holds them all.
+    """
+    n = len(nums)
+    bin_count = max(1, min(int(bin_count), MAX_BINS))
+    lo = min(nums)
+    hi = max(nums)
+    if hi == lo:
+        return [(f"[{format_number(lo)}]", float(n))]
+    width = (hi - lo) / bin_count
+    counts = [0] * bin_count
+    for v in nums:
+        idx = int((v - lo) / width)
+        # floating-point drift (and the max value itself) can land at or past
+        # the top edge; clamp into the last bin. Nothing is below lo.
+        if idx >= bin_count:
+            idx = bin_count - 1
+        elif idx < 0:
+            idx = 0
+        counts[idx] += 1
+    rows = []
+    for i in range(bin_count):
+        blo = lo + i * width
+        bhi = lo + (i + 1) * width
+        closer = "]" if i == bin_count - 1 else ")"
+        label = f"[{format_number(blo)}, {format_number(bhi)}{closer}"
+        rows.append((label, float(counts[i])))
+    return rows
+
+
+def log_fraction(values):
+    """Return a function mapping a value to a bar fraction on a log10 scale.
+
+    Bar lengths are measured from one decade below the smallest positive value,
+    so the smallest value still draws a visible bar (about `1 / (decades + 1)`
+    of full) and the largest fills the bar, with each decade a fixed span. Only
+    positive values have a log; zero and negatives (histogram empty bins) map to
+    0. An all-non-positive input maps everything to 0.
+    """
+    pos = [v for v in values if v > 0]
+    if not pos:
+        return lambda v: 0.0
+    lmin = math.log10(min(pos))
+    lmax = math.log10(max(pos))
+    base = lmin - 1.0  # one decade below the smallest positive value
+    span = lmax - base  # >= 1.0, since lmax >= lmin and base = lmin - 1
+
+    def frac(v):
+        if v <= 0:
+            return 0.0
+        return (math.log10(v) - base) / span
+
+    return frac
+
+
 def sanitize_label(label):
     """Replace C0 control characters and DEL with '?' so a crafted label cannot
     corrupt the terminal (embedded escapes, null bytes, carriage returns). Tabs
@@ -207,12 +281,17 @@ def colorize(text, code, enabled):
     return f"\x1b[38;5;{code}m{text}{RESET}"
 
 
-def render_bars(rows, width, color):
+def render_bars(rows, width, color, log=False):
     """Render bar rows to a list of output lines.
 
     Layout per line: [right-aligned label] [space] [bar] [space] [value].
     With negatives present, a zero baseline column separates left and right
     bars so positive and negative magnitudes are comparable at a glance.
+
+    `log` scales the (non-negative) bar lengths logarithmically — see
+    log_fraction. The printed value is always the true value. Log scaling is
+    defined only for the all-positive layout; callers reject negatives with
+    --log before reaching here, so the negative-baseline layout stays linear.
     """
     if not rows:
         return []
@@ -248,12 +327,15 @@ def render_bars(rows, width, color):
             line = f"{pad_left(label, label_w)} {bar} {val_strs[i]}"
             out.append(line.rstrip())
     else:
-        max_val = max(values) if values else 0.0
-        scale = max_val or 1.0
+        if log:
+            frac_of = log_fraction(values)
+        else:
+            max_val = max(values) if values else 0.0
+            scale = max_val or 1.0
+            frac_of = lambda v: (v / scale) if scale else 0.0
         for i, (label, v) in enumerate(rows):
             code = PALETTE[i % len(PALETTE)]
-            frac = (v / scale) if scale else 0.0
-            bar = bar_cells(frac, bar_area)
+            bar = bar_cells(frac_of(v), bar_area)
             out.append(f"{pad_left(label, label_w)} {colorize(bar, code, color)} {val_strs[i]}".rstrip())
     return out
 
@@ -303,6 +385,8 @@ def build_parser():
             "  git shortlog -sn | barcat\n"
             "  du -sh * | barcat\n"
             "  seq 1 40 | barcat --spark\n"
+            "  seq 1 100 | barcat --hist\n"
+            "  du -sb * | barcat --log      # sizes spanning orders of magnitude\n"
             "  barcat data.txt --width 60 --no-color\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -312,6 +396,23 @@ def build_parser():
         "--spark",
         action="store_true",
         help="treat input as a stream of bare numbers and draw a one-line sparkline",
+    )
+    p.add_argument(
+        "--hist",
+        action="store_true",
+        help="treat input as a stream of bare numbers and draw a binned frequency "
+             "histogram (shares the bar renderer)",
+    )
+    p.add_argument(
+        "--bins", type=int, default=None,
+        help=f"number of histogram bins (with --hist; default: ~sqrt(n), max {MAX_BINS})",
+    )
+    p.add_argument(
+        "--log",
+        action="store_true",
+        help="scale bar lengths logarithmically (base 10) so values spanning many "
+             "orders of magnitude stay visible; printed values are unchanged. Bar "
+             "mode needs all values > 0. Not for --spark",
     )
     p.add_argument(
         "-w", "--width", type=int, default=None,
@@ -350,12 +451,39 @@ def main(argv=None):
     # MAX_WIDTH only builds gigabytes of glyphs from an absurd --width.
     width = max(8, min(width, MAX_WIDTH))
 
+    # Mode conflicts: --spark, --hist read the same bare-number stream but draw
+    # different things, and --log has no meaning for a sparkline's own ramp.
+    if args.spark and args.hist:
+        print("barcat: --spark and --hist are different modes; pick one", file=sys.stderr)
+        return 2
+    if args.spark and args.log:
+        print("barcat: --log does not apply to --spark (a sparkline has its own ramp)",
+              file=sys.stderr)
+        return 2
+
     if args.spark:
         nums, skipped = parse_numbers(lines)
         if not nums:
             print("barcat: no numbers on input", file=sys.stderr)
             return 1
         for line in render_spark(nums, color):
+            print(line)
+        if skipped:
+            print(f"barcat: skipped {len(skipped)} non-numeric token(s)", file=sys.stderr)
+        return 0
+
+    if args.hist:
+        if args.bins is not None and args.bins < 1:
+            print("barcat: --bins must be at least 1", file=sys.stderr)
+            return 2
+        nums, skipped = parse_numbers(lines)
+        if not nums:
+            print("barcat: no numbers on input for --hist (feed it bare numbers)",
+                  file=sys.stderr)
+            return 1
+        bin_count = args.bins if args.bins is not None else auto_bins(len(nums))
+        rows = histogram(nums, bin_count)
+        for line in render_bars(rows, width, color, log=args.log):
             print(line)
         if skipped:
             print(f"barcat: skipped {len(skipped)} non-numeric token(s)", file=sys.stderr)
@@ -372,7 +500,16 @@ def main(argv=None):
         else:
             print("barcat: no input", file=sys.stderr)
         return 1
-    for line in render_bars(rows, width, color):
+    if args.log:
+        nonpos = sum(1 for _, v in rows if v <= 0)
+        if nonpos:
+            print(
+                f"barcat: --log needs all values > 0 ({nonpos} are not); "
+                "drop --log or filter them",
+                file=sys.stderr,
+            )
+            return 1
+    for line in render_bars(rows, width, color, log=args.log):
         print(line)
     if skipped:
         print(f"barcat: skipped {len(skipped)} unparseable line(s)", file=sys.stderr)
