@@ -368,6 +368,13 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(out, "")
 
+    def test_width_zero_clamps_to_floor(self):
+        # --width 0 must clamp to the 8-cell floor, not fall back to terminal
+        # width (which would draw a ~75-cell bar); the line stays short.
+        code, out, err = self._run(["--no-color", "--width", "0"], "a 5\n")
+        self.assertEqual(code, 0)
+        self.assertLess(len(out.splitlines()[0]), 20)
+
     def test_bins_without_hist_is_ignored(self):
         # --bins only applies to --hist; in bar mode it must not error
         code, out, err = self._run(["--bins", "3", "--no-color"], "a 5\nb 10\n")

@@ -446,7 +446,10 @@ def main(argv=None):
         print(f"barcat: cannot read {args.file}: {e.strerror}", file=sys.stderr)
         return 2
 
-    width = args.width if args.width else terminal_width()
+    # `is not None` (not truthiness) so an explicit --width 0 clamps to the
+    # 8-cell floor like --width 1 and negatives, rather than falling back to
+    # the terminal width.
+    width = args.width if args.width is not None else terminal_width()
     # clamp to a sane range: narrower than 8 cells is useless; wider than
     # MAX_WIDTH only builds gigabytes of glyphs from an absurd --width.
     width = max(8, min(width, MAX_WIDTH))
