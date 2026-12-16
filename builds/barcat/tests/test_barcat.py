@@ -220,6 +220,14 @@ class Main(unittest.TestCase):
         self.assertEqual(len(lines[0]), 7)  # one glyph per number
         self.assertIn("mean", lines[1])
 
+    def test_absurd_width_is_clamped(self):
+        # an absurd --width must not build gigabytes of glyphs from one line:
+        # the rendered line stays bounded by MAX_WIDTH (plus a little chrome).
+        code, out, err = self._run(["--no-color", "--width", "999999999"], "a 5\n")
+        self.assertEqual(code, 0)
+        line = out.splitlines()[0]
+        self.assertLessEqual(len(line), bc.MAX_WIDTH + 64)
+
 
 if __name__ == "__main__":
     unittest.main()
