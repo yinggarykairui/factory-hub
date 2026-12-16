@@ -177,6 +177,101 @@ class DisplayWidth(unittest.TestCase):
         self.assertEqual(bc.display_width("é"), 1)
 
 
+class AutoBins(unittest.TestCase):
+    def test_about_sqrt(self):
+        self.assertEqual(bc.auto_bins(100), 10)
+        self.assertEqual(bc.auto_bins(16), 4)
+
+    def test_floor_is_one(self):
+        self.assertEqual(bc.auto_bins(1), 1)
+        self.assertEqual(bc.auto_bins(0), 1)
+
+    def test_clamped_to_max(self):
+        self.assertEqual(bc.auto_bins(10_000_000), bc.MAX_BINS)
+
+
+class Histogram(unittest.TestCase):
+    def test_counts_sum_to_n(self):
+        rows = bc.histogram([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 5)
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(sum(c for _, c in rows), 10)
+
+    def test_explicit_bins_and_edges(self):
+        # 1,1,1 and 100,100 fall in the first bin of [1,10000]/3; 10000 in last
+        rows = bc.histogram([1, 1, 1, 100, 100, 10000], 3)
+        counts = [c for _, c in rows]
+        self.assertEqual(counts, [5, 0, 1])
+
+    def test_max_value_lands_in_last_bin(self):
+        # the maximum is the closed right edge; it must not fall off the top
+        rows = bc.histogram([0, 10], 10)
+        self.assertEqual(sum(c for _, c in rows), 2)
+        self.assertEqual(rows[-1][1], 1)  # the 10 lands in the last bin
+
+    def test_all_equal_is_single_bin(self):
+        rows = bc.histogram([7, 7, 7], 5)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][1], 3)
+        self.assertIn("7", rows[0][0])
+
+    def test_last_bin_label_is_closed(self):
+        rows = bc.histogram([0, 1, 2, 3], 2)
+        self.assertTrue(rows[-1][0].endswith("]"))
+        self.assertTrue(rows[0][0].endswith(")"))
+
+    def test_negatives_are_binned_not_rejected(self):
+        rows = bc.histogram([-5, 0, 5], 2)
+        self.assertEqual(sum(c for _, c in rows), 3)
+
+    def test_bins_clamped_to_max(self):
+        rows = bc.histogram([1, 2, 3], 10_000_000)
+        self.assertEqual(len(rows), bc.MAX_BINS)
+
+
+class LogFraction(unittest.TestCase):
+    def test_min_visible_max_full(self):
+        frac = bc.log_fraction([1.0, 1000.0, 1_000_000.0])
+        self.assertAlmostEqual(frac(1_000_000.0), 1.0)
+        # the smallest value still draws a bar: one decade below min of seven
+        self.assertGreater(frac(1.0), 0.0)
+        self.assertLess(frac(1.0), frac(1000.0))
+
+    def test_monotonic(self):
+        frac = bc.log_fraction([2.0, 20.0, 200.0])
+        self.assertLess(frac(2.0), frac(20.0))
+        self.assertLess(frac(20.0), frac(200.0))
+
+    def test_all_equal_is_full(self):
+        frac = bc.log_fraction([5.0, 5.0, 5.0])
+        self.assertAlmostEqual(frac(5.0), 1.0)
+
+    def test_nonpositive_maps_to_zero(self):
+        # histogram empty bins (count 0) draw no bar under --log
+        frac = bc.log_fraction([0.0, 1.0, 10.0])
+        self.assertEqual(frac(0.0), 0.0)
+        self.assertEqual(frac(-3.0), 0.0)
+
+    def test_all_nonpositive_is_zero(self):
+        frac = bc.log_fraction([0.0, 0.0])
+        self.assertEqual(frac(0.0), 0.0)
+
+
+class RenderBarsLog(unittest.TestCase):
+    def test_log_spreads_decades(self):
+        # linear: the two small values collapse to a sliver; log keeps them apart
+        rows = [("a", 1.0), ("b", 1000.0), ("c", 1_000_000.0)]
+        lin = bc.render_bars(rows, 60, color=False, log=False)
+        log = bc.render_bars(rows, 60, color=False, log=True)
+        # the small bar is strictly longer under log than under linear
+        self.assertGreater(len(log[0]), len(lin[0]))
+
+    def test_log_leaves_values_true(self):
+        rows = [("a", 1.0), ("b", 1_000_000.0)]
+        out = bc.render_bars(rows, 60, color=False, log=True)
+        self.assertTrue(out[0].endswith("1"))
+        self.assertTrue(out[1].endswith("1M"))
+
+
 class Main(unittest.TestCase):
     """End-to-end exit codes via the main() entry point."""
 
@@ -227,6 +322,57 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 0)
         line = out.splitlines()[0]
         self.assertLessEqual(len(line), bc.MAX_WIDTH + 64)
+
+    def test_hist_auto_bins_exits_0(self):
+        code, out, err = self._run(["--hist", "--no-color"], "\n".join(str(i) for i in range(100)))
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.splitlines()), 10)  # auto ~ sqrt(100)
+
+    def test_hist_explicit_bins(self):
+        code, out, err = self._run(["--hist", "--bins", "3", "--no-color"], "1 1 1 100 100 10000\n")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.splitlines()), 3)
+
+    def test_hist_no_numbers_exits_1(self):
+        code, out, err = self._run(["--hist", "--no-color"], "nope\n")
+        self.assertEqual(code, 1)
+        self.assertIn("no numbers", err)
+
+    def test_hist_bad_bins_exits_2(self):
+        code, out, err = self._run(["--hist", "--bins", "0", "--no-color"], "1 2 3\n")
+        self.assertEqual(code, 2)
+        self.assertIn("--bins", err)
+
+    def test_log_nonpositive_exits_1(self):
+        code, out, err = self._run(["--log", "--no-color"], "a 5\nb -3\n")
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("> 0", err)
+
+    def test_log_zero_exits_1(self):
+        code, out, err = self._run(["--log", "--no-color"], "a 5\nb 0\n")
+        self.assertEqual(code, 1)
+
+    def test_log_positive_exits_0(self):
+        code, out, err = self._run(["--log", "--no-color"], "a 1\nb 1000000\n")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.splitlines()), 2)
+
+    def test_spark_hist_conflict_exits_2(self):
+        code, out, err = self._run(["--spark", "--hist", "--no-color"], "1 2 3\n")
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+
+    def test_spark_log_conflict_exits_2(self):
+        code, out, err = self._run(["--spark", "--log", "--no-color"], "1 2 3\n")
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+
+    def test_bins_without_hist_is_ignored(self):
+        # --bins only applies to --hist; in bar mode it must not error
+        code, out, err = self._run(["--bins", "3", "--no-color"], "a 5\nb 10\n")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.splitlines()), 2)
 
 
 if __name__ == "__main__":
