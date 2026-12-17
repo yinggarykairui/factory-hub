@@ -30,6 +30,26 @@ class FormatNumber(unittest.TestCase):
         self.assertEqual(bc.format_number(5_000_000_000), "5G")
         self.assertEqual(bc.format_number(-2_500), "-2.5k")
 
+    def test_high_magnitude_ladder(self):
+        # The named SI ladder extends past T so large magnitudes stay compact
+        # instead of growing the mantissa back out (1e15 must not read 1000T).
+        self.assertEqual(bc.format_number(1e12), "1T")
+        self.assertEqual(bc.format_number(1e15), "1P")
+        self.assertEqual(bc.format_number(1e18), "1E")
+        self.assertEqual(bc.format_number(1e21), "1Z")
+        self.assertEqual(bc.format_number(1e24), "1Y")
+        self.assertEqual(bc.format_number(1.5e15), "1.5P")
+
+    def test_beyond_ladder_is_short_scientific(self):
+        # Past the ladder (>= 1e27) fall back to short scientific, never a
+        # hundreds-of-chars label that would wreck the chart layout.
+        self.assertEqual(bc.format_number(1e27), "1e27")
+        self.assertEqual(bc.format_number(1e308), "1e308")
+        self.assertEqual(bc.format_number(-1e308), "-1e308")
+        self.assertEqual(bc.format_number(1.2e30), "1.2e30")
+        for v in (1e27, 1e100, 1e308, -1e308):
+            self.assertLessEqual(len(bc.format_number(v)), 8)
+
     def test_floats(self):
         self.assertEqual(bc.format_number(3.14159), "3.142")
         self.assertEqual(bc.format_number(0.5), "0.5")

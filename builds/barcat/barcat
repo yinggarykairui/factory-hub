@@ -13,7 +13,7 @@ import os
 import sys
 import unicodedata
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 
 # Upper bound on histogram bin count. More bins than this never read as a
 # chart in a terminal and would only print thousands of near-empty rows from
@@ -78,12 +78,22 @@ def format_number(x):
         return "inf" if x > 0 else "-inf"
     neg = x < 0
     a = abs(x)
-    for limit, suffix in ((1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k")):
+    sign = "-" if neg else ""
+    # Beyond the named SI ladder (>= 1e27), a suffix would just grow the
+    # mantissa back out (1e15 must not read as "1000T"), so fall back to short
+    # scientific notation and keep the label bounded: 1e308 -> "1e308", not a
+    # 300-char number. --log invites exactly this magnitude range (du -sb).
+    if a >= 1e27:
+        mant, exp = f"{a:.1e}".split("e")
+        mant = mant.rstrip("0").rstrip(".")
+        return sign + mant + "e" + str(int(exp))
+    for limit, suffix in ((1e24, "Y"), (1e21, "Z"), (1e18, "E"), (1e15, "P"),
+                          (1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k")):
         if a >= limit:
             val = a / limit
             # one decimal unless it rounds to a whole number
             s = f"{val:.1f}".rstrip("0").rstrip(".")
-            return ("-" if neg else "") + s + suffix
+            return sign + s + suffix
     # below 1000
     if a == int(a):
         return ("-" if neg else "") + str(int(a))
