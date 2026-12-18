@@ -292,6 +292,148 @@ class RenderBarsLog(unittest.TestCase):
         self.assertTrue(out[1].endswith("1M"))
 
 
+class BucketMeans(unittest.TestCase):
+    def test_no_compression_when_width_ge_len(self):
+        vals = [1.0, 2.0, 3.0]
+        self.assertEqual(bc.bucket_means(vals, 5), vals)
+        self.assertEqual(bc.bucket_means(vals, 3), vals)
+        self.assertEqual(bc.bucket_means(vals, 0), vals)
+
+    def test_exact_division(self):
+        # 6 values into 3 buckets -> pairwise means
+        self.assertEqual(bc.bucket_means([0, 2, 4, 6, 8, 10], 3), [1.0, 5.0, 9.0])
+
+    def test_uneven_division_sizes_differ_by_one(self):
+        # 7 into 3 -> sizes 3,2,2 (extra goes to the leading buckets)
+        out = bc.bucket_means([1, 2, 3, 4, 5, 6, 7], 3)
+        self.assertEqual(len(out), 3)
+        self.assertAlmostEqual(out[0], (1 + 2 + 3) / 3)
+        self.assertAlmostEqual(out[1], (4 + 5) / 2)
+        self.assertAlmostEqual(out[2], (6 + 7) / 2)
+
+    def test_preserves_overall_mean_order(self):
+        out = bc.bucket_means(list(range(100)), 10)
+        self.assertEqual(len(out), 10)
+        self.assertTrue(all(out[i] < out[i + 1] for i in range(len(out) - 1)))
+
+
+class ResolveDelimiter(unittest.TestCase):
+    def test_default_is_comma(self):
+        self.assertEqual(bc.resolve_delimiter(None), (",", None))
+
+    def test_tab_aliases(self):
+        self.assertEqual(bc.resolve_delimiter("\\t"), ("\t", None))
+        self.assertEqual(bc.resolve_delimiter("tab"), ("\t", None))
+        self.assertEqual(bc.resolve_delimiter("\t"), ("\t", None))
+
+    def test_single_char(self):
+        self.assertEqual(bc.resolve_delimiter(";"), (";", None))
+
+    def test_multi_char_is_error(self):
+        delim, err = bc.resolve_delimiter(";;")
+        self.assertIsNone(delim)
+        self.assertIn("single character", err)
+
+
+class ParseColumns(unittest.TestCase):
+    def test_by_name_with_header(self):
+        lines = ["region,revenue\n", "north,1200\n", "south,800\n"]
+        rows, skipped, err = bc.parse_columns(lines, "revenue", "region", ",", False)
+        self.assertIsNone(err)
+        self.assertEqual(rows, [("north", 1200.0), ("south", 800.0)])
+        self.assertEqual(skipped, [])
+
+    def test_by_index_no_header(self):
+        lines = ["north,1200\n", "south,800\n"]
+        rows, _, err = bc.parse_columns(lines, "1", "0", ",", False)
+        self.assertIsNone(err)
+        self.assertEqual(rows, [("north", 1200.0), ("south", 800.0)])
+
+    def test_index_with_forced_header_skips_first_row(self):
+        lines = ["region,revenue\n", "north,1200\n"]
+        rows, _, err = bc.parse_columns(lines, "1", "0", ",", True)
+        self.assertEqual(rows, [("north", 1200.0)])
+
+    def test_no_label_col_uses_row_number(self):
+        lines = ["x,10\n", "y,20\n"]
+        rows, _, _ = bc.parse_columns(lines, "1", None, ",", False)
+        self.assertEqual(rows, [("1", 10.0), ("2", 20.0)])
+
+    def test_bad_name_is_setup_error(self):
+        lines = ["a,b\n", "1,2\n"]
+        rows, skipped, err = bc.parse_columns(lines, "nope", None, ",", False)
+        self.assertEqual(rows, [])
+        self.assertIn("not found", err)
+
+    def test_name_spec_auto_enables_header(self):
+        # naming a column implies the first row is a header even without --header
+        lines = ["revenue\n", "1200\n", "800\n"]
+        rows, _, err = bc.parse_columns(lines, "revenue", None, ",", False)
+        self.assertIsNone(err)
+        self.assertEqual([v for _, v in rows], [1200.0, 800.0])
+
+    def test_index_spec_keeps_first_row_as_data(self):
+        # all-integer specs with no --header treat every row (incl. the first)
+        # as data — nothing is silently dropped
+        lines = ["10,20\n", "30,40\n"]
+        rows, _, err = bc.parse_columns(lines, "1", "0", ",", False)
+        self.assertEqual(rows, [("10", 20.0), ("30", 40.0)])
+
+    def test_nonnumeric_value_cell_skipped(self):
+        lines = ["a,x\n", "b,5\n", "c,oops\n"]
+        rows, skipped, err = bc.parse_columns(lines, "1", "0", ",", False)
+        self.assertEqual(rows, [("b", 5.0)])
+        self.assertEqual(len(skipped), 2)
+
+    def test_out_of_range_index_skips_row(self):
+        lines = ["a,1\n", "b,2\n"]
+        rows, skipped, err = bc.parse_columns(lines, "9", None, ",", False)
+        self.assertEqual(rows, [])
+        self.assertEqual(len(skipped), 2)
+
+    def test_name_match_wins_over_integer(self):
+        # a column literally named "0" is reachable by name even though "0"
+        # also reads as an index
+        lines = ["0,count\n", "alpha,7\n"]
+        rows, _, err = bc.parse_columns(lines, "count", "0", ",", False)
+        self.assertEqual(rows, [("alpha", 7.0)])
+
+    def test_tab_delimiter(self):
+        lines = ["a\t10\n", "b\t25\n"]
+        rows, _, err = bc.parse_columns(lines, "1", "0", "\t", False)
+        self.assertEqual(rows, [("a", 10.0), ("b", 25.0)])
+
+    def test_quoted_field_with_embedded_delimiter(self):
+        # csv quoting: a comma inside a quoted label must not split the row
+        lines = ['label,value\n', '"north, inc",500\n']
+        rows, _, err = bc.parse_columns(lines, "value", "label", ",", False)
+        self.assertEqual(rows, [("north, inc", 500.0)])
+
+    def test_quoted_field_with_embedded_newline(self):
+        # a newline inside a quoted field is reassembled (not split into two
+        # records) and then sanitized like any other control char
+        lines = ['label,value\n', '"multi\n', 'line",5\n', 'plain,7\n']
+        rows, _, err = bc.parse_columns(lines, "value", "label", ",", False)
+        self.assertIsNone(err)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0], ("multi?line", 5.0))
+        self.assertEqual(rows[1], ("plain", 7.0))
+
+    def test_empty_input(self):
+        rows, skipped, err = bc.parse_columns([], "0", None, ",", False)
+        self.assertEqual((rows, skipped, err), ([], [], None))
+
+    def test_blank_rows_ignored(self):
+        lines = ["a,1\n", "\n", "  \n", "b,2\n"]
+        rows, _, _ = bc.parse_columns(lines, "1", "0", ",", False)
+        self.assertEqual(rows, [("a", 1.0), ("b", 2.0)])
+
+    def test_control_chars_in_label_sanitized(self):
+        lines = ["a\x1b[31mx,5\n"]
+        rows, _, _ = bc.parse_columns(lines, "1", "0", ",", False)
+        self.assertNotIn("\x1b", rows[0][0])
+
+
 class Main(unittest.TestCase):
     """End-to-end exit codes via the main() entry point."""
 
@@ -400,6 +542,164 @@ class Main(unittest.TestCase):
         code, out, err = self._run(["--bins", "3", "--no-color"], "a 5\nb 10\n")
         self.assertEqual(code, 0)
         self.assertEqual(len(out.splitlines()), 2)
+
+    def test_spark_width_buckets_long_stream(self):
+        stream = "\n".join(str(i) for i in range(200))
+        code, out, err = self._run(["--spark", "--width", "40", "--no-color"], stream)
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        self.assertEqual(len(lines[0]), 40)  # exactly N glyphs
+        self.assertIn("n 200", lines[1])     # summary over the original stream
+
+    def test_spark_width_ge_len_is_unchanged(self):
+        code, out, err = self._run(["--spark", "--width", "40", "--no-color"],
+                                   "1 2 3 4 5 6 7 8 9 10\n")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.splitlines()[0]), 10)  # no bucketing
+
+    def test_col_by_name_exits_0(self):
+        code, out, err = self._run(
+            ["--value-col", "revenue", "--label-col", "region", "--no-color"],
+            "region,revenue\nnorth,1200\nsouth,800\n",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.splitlines()), 2)
+        self.assertTrue(out.splitlines()[0].startswith("north"))
+
+    def test_col_by_index_no_header(self):
+        code, out, err = self._run(
+            ["--value-col", "1", "--label-col", "0", "--no-color"],
+            "north,1200\nsouth,800\n",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.splitlines()), 2)
+
+    def test_col_tab_delimiter(self):
+        code, out, err = self._run(
+            ["--value-col", "1", "--label-col", "0", "--delimiter", "\\t", "--no-color"],
+            "a\t10\nb\t25\n",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.splitlines()), 2)
+
+    def test_col_bad_name_exits_2(self):
+        code, out, err = self._run(
+            ["--value-col", "nope", "--no-color"], "a,b\n1,2\n"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("not found", err)
+
+    def test_col_all_rows_skipped_exits_1(self):
+        # no header, a valid index, but every value cell is non-numeric: all
+        # rows skipped -> exit 1 (distinct from the exit-2 setup errors)
+        code, out, err = self._run(
+            ["--value-col", "1", "--no-color"], "a,x\nb,y\n"
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+
+    def test_col_index_beyond_header_exits_2(self):
+        # with a header the width is known, so an out-of-range index is a clear
+        # setup error, not a silent all-skip
+        code, out, err = self._run(
+            ["--value-col", "9", "--header", "--no-color"], "a,b\n1,2\n3,4\n"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("out of range", err)
+
+    def test_label_index_beyond_header_exits_2(self):
+        code, out, err = self._run(
+            ["--value-col", "1", "--label-col", "9", "--header", "--no-color"],
+            "a,b\n1,2\n",
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("out of range", err)
+
+    def test_col_bom_prefixed_csv_by_name(self):
+        # a UTF-8 BOM (Excel "CSV UTF-8" export) must not break --value-col by
+        # name on the first column
+        code, out, err = self._run(
+            ["--value-col", "revenue", "--label-col", "region", "--no-color"],
+            "\ufeffregion,revenue\nnorth,1200\nsouth,800\n",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.splitlines()), 2)
+        self.assertTrue(out.splitlines()[0].startswith("north"))
+
+    def test_col_bom_prefixed_file_by_name(self):
+        # the file path uses utf-8-sig, which strips a leading BOM; verify a
+        # real BOM-prefixed file selects the first column by name
+        import tempfile
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".csv", delete=False, encoding="utf-8-sig"
+        ) as fh:
+            fh.write("region,revenue\nnorth,1200\n")
+            path = fh.name
+        try:
+            code, out, err = self._run_file(
+                ["--value-col", "revenue", "--label-col", "region", "--no-color", path]
+            )
+            self.assertEqual(code, 0)
+            self.assertTrue(out.splitlines()[0].startswith("north"))
+        finally:
+            os.unlink(path)
+
+    def _run_file(self, argv):
+        import io
+        import sys
+        old_out, old_err = sys.stdout, sys.stderr
+        sys.stdout, sys.stderr = io.StringIO(), io.StringIO()
+        try:
+            code = bc.main(argv)
+            return code, sys.stdout.getvalue(), sys.stderr.getvalue()
+        finally:
+            sys.stdout, sys.stderr = old_out, old_err
+
+    def test_col_crlf_line_endings(self):
+        code, out, err = self._run(
+            ["--value-col", "1", "--label-col", "0", "--no-color"],
+            "a,10\r\nb,25\r\n",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.splitlines()), 2)
+        self.assertNotIn("\r", out)
+
+    def test_col_negative_index(self):
+        # -1 selects the last column
+        code, out, err = self._run(
+            ["--value-col", "-1", "--label-col", "0", "--no-color"],
+            "north,x,1200\nsouth,y,800\n",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.splitlines()), 2)
+        self.assertTrue(out.splitlines()[0].endswith("1.2k"))
+
+    def test_col_with_spark_conflict_exits_2(self):
+        code, out, err = self._run(
+            ["--value-col", "0", "--spark", "--no-color"], "1 2 3\n"
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+
+    def test_label_col_without_value_col_exits_2(self):
+        code, out, err = self._run(["--label-col", "0", "--no-color"], "a 5\n")
+        self.assertEqual(code, 2)
+
+    def test_col_multichar_delimiter_exits_2(self):
+        code, out, err = self._run(
+            ["--value-col", "1", "--delimiter", ";;", "--no-color"], "a;;5\n"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("single character", err)
+
+    def test_col_composes_with_log(self):
+        code, out, err = self._run(
+            ["--value-col", "1", "--label-col", "0", "--log", "--no-color"],
+            "a,1\nb,1000\nc,1000000\n",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.splitlines()), 3)
+        self.assertTrue(out.splitlines()[2].endswith("1M"))
 
 
 if __name__ == "__main__":
