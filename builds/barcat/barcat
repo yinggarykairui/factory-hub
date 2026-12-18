@@ -8,12 +8,13 @@ chart; `--log` scales bar lengths logarithmically. Standard library only; no
 dependencies, no build step.
 """
 import argparse
+import csv
 import math
 import os
 import sys
 import unicodedata
 
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 
 # Upper bound on histogram bin count. More bins than this never read as a
 # chart in a terminal and would only print thousands of near-empty rows from
@@ -139,6 +140,141 @@ def sparkline(values):
             idx = max(0, min(len(SPARK) - 1, idx))
         out.append(SPARK[idx])
     return "".join(out)
+
+
+def bucket_means(values, width):
+    """Partition `values` into `width` contiguous buckets, as evenly sized as
+    possible (sizes differ by at most one), and return the mean of each.
+
+    Used to fit a long sparkline stream onto a fixed number of glyphs. When
+    `width` is >= len(values) (or non-positive) there is nothing to compress, so
+    the input is returned unchanged — one glyph per number, as without --width.
+    """
+    n = len(values)
+    if width <= 0 or width >= n:
+        return list(values)
+    base, extra = divmod(n, width)
+    out = []
+    i = 0
+    for b in range(width):
+        size = base + (1 if b < extra else 0)
+        chunk = values[i:i + size]
+        out.append(sum(chunk) / len(chunk))
+        i += size
+    return out
+
+
+def resolve_delimiter(d):
+    """Resolve a --delimiter argument to a single character for csv.reader.
+
+    None -> comma (CSV default). The literal two-char string '\\t' or the word
+    'tab' -> a real tab (for TSV), since a shell rarely passes a bare tab. Any
+    other value must be exactly one character. Returns (delimiter, error)."""
+    if d is None:
+        return ",", None
+    if d in ("\\t", "tab"):
+        return "\t", None
+    if len(d) != 1:
+        return None, (f"--delimiter must be a single character (or '\\t'/'tab'), got {d!r}")
+    return d, None
+
+
+def _resolve_col(spec, header):
+    """Resolve a column spec (a header name or an integer index string) to an
+    integer index. When a header is active a name match against it wins over an
+    integer reading, so a column named '0' resolves by name (to its position).
+    A non-integer spec always implies a header (parse_columns enables one), so
+    header is never None here when the name is not an index; an integer-looking
+    spec is always read as an index and does not by itself enable a header.
+    Negative indices count from the end. Returns (index, error)."""
+    if header is not None and spec in header:
+        return header.index(spec), None
+    try:
+        return int(spec), None
+    except (ValueError, TypeError):
+        return None, f"column {spec!r} not found in header {header!r}"
+
+
+def parse_columns(lines, value_col, label_col, delimiter, force_header):
+    """Parse delimited rows, selecting a value column (and optional label column)
+    by header name or 0-based index.
+
+    Returns (rows, skipped, error). `error` is a fatal setup problem (a bad
+    column spec or delimiter) — when set, rows and skipped are empty. Otherwise
+    rows is a list of (label, float) ready for render_bars, and skipped records
+    rows whose value cell was not a finite number or was out of range. A header
+    row is consumed when a column is named or --header is given; without a label
+    column the label is the 1-based data-row number.
+    """
+    # Feed csv.reader the lines with their endings intact so a newline embedded
+    # in a quoted field is reassembled rather than split (it is then sanitized
+    # like any other control char). csv strips the trailing newline itself.
+    reader = csv.reader(lines, delimiter=delimiter)
+    records = [r for r in reader if any(c.strip() for c in r)]
+    if not records:
+        return [], [], None
+    named = any(_is_name(spec) for spec in (value_col, label_col))
+    has_header = force_header or named
+    header = [c.strip() for c in records[0]] if has_header else None
+    data = records[1:] if has_header else records
+    vi, err = _resolve_col(value_col, header)
+    if err:
+        return [], [], err
+    err = _check_header_range(vi, header, "value")
+    if err:
+        return [], [], err
+    li = None
+    if label_col is not None:
+        li, err = _resolve_col(label_col, header)
+        if err:
+            return [], [], err
+        err = _check_header_range(li, header, "label")
+        if err:
+            return [], [], err
+    rows, skipped = [], []
+    for rownum, rec in enumerate(data, start=1):
+        if not -len(rec) <= vi < len(rec):
+            skipped.append((delimiter.join(rec), "value column out of range"))
+            continue
+        vtok = rec[vi].strip()
+        try:
+            val = float(vtok)
+        except ValueError:
+            skipped.append((vtok, "value not a number"))
+            continue
+        if math.isnan(val) or math.isinf(val):
+            skipped.append((vtok, "value not finite"))
+            continue
+        if li is not None and -len(rec) <= li < len(rec):
+            label = rec[li].strip() or str(rownum)
+        else:
+            label = str(rownum)
+        rows.append((sanitize_label(label), val))
+    return rows, skipped, None
+
+
+def _check_header_range(idx, header, which):
+    """When a header is present its width is known, so an index beyond it is an
+    unambiguous mistake (a typo'd column number) — report it as a setup error
+    rather than silently skipping every value row or falling back to row-number
+    labels. Without a header (pure-index mode over ragged rows) there is no
+    width to check against, so per-row handling stands. Returns an error or None.
+    """
+    if header is not None and not -len(header) <= idx < len(header):
+        return (f"{which} column index {idx} is out of range for the "
+                f"{len(header)}-column header {header!r}")
+    return None
+
+
+def _is_name(spec):
+    """True if a column spec is a header name rather than an integer index."""
+    if spec is None:
+        return False
+    try:
+        int(spec)
+        return False
+    except ValueError:
+        return True
 
 
 def auto_bins(n):
@@ -350,10 +486,17 @@ def render_bars(rows, width, color, log=False):
     return out
 
 
-def render_spark(nums, color):
+def render_spark(nums, color, spark_values=None):
+    """Render a sparkline plus a summary line.
+
+    The glyphs are drawn from `spark_values` when given (e.g. a bucketed view of
+    a long stream, see bucket_means), else from `nums` directly. The
+    min/max/mean/n summary is always computed over the original `nums`, so
+    bucketing changes only how many glyphs are drawn, never what they report.
+    """
     if not nums:
         return []
-    line = sparkline(nums)
+    line = sparkline(spark_values if spark_values is not None else nums)
     line = colorize(line, PALETTE[0], color)
     lo, hi = min(nums), max(nums)
     mean = sum(nums) / len(nums)
@@ -395,8 +538,10 @@ def build_parser():
             "  git shortlog -sn | barcat\n"
             "  du -sh * | barcat\n"
             "  seq 1 40 | barcat --spark\n"
+            "  seq 1 2000 | barcat --spark --width 60   # bucket a long stream\n"
             "  seq 1 100 | barcat --hist\n"
             "  du -sb * | barcat --log      # sizes spanning orders of magnitude\n"
+            "  barcat sales.csv --label-col region --value-col revenue  # CSV columns\n"
             "  barcat data.txt --width 60 --no-color\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -427,7 +572,27 @@ def build_parser():
     p.add_argument(
         "-w", "--width", type=int, default=None,
         help="bar-chart width in columns (default: terminal width, else 80); "
-             "ignored with --spark, which draws one glyph per number",
+             "with --spark, the number of glyphs to bucket a long stream into",
+    )
+    p.add_argument(
+        "--value-col", metavar="COL", default=None,
+        help="chart a delimited file (CSV/TSV): the value column, by header name "
+             "or 0-based index (negatives count from the end). Enables column mode",
+    )
+    p.add_argument(
+        "--label-col", metavar="COL", default=None,
+        help="the label column for --value-col mode, by header name or 0-based "
+             "index (negatives from the end; default: the row number)",
+    )
+    p.add_argument(
+        "--delimiter", metavar="D", default=None,
+        help=r"column delimiter for --value-col mode (default ',', use '\t' or "
+             "'tab' for TSV)",
+    )
+    p.add_argument(
+        "--header", action="store_true",
+        help="treat the first row as a header in --value-col mode (implied when a "
+             "column is named)",
     )
     p.add_argument("--no-color", action="store_true", help="never emit ANSI color")
     p.add_argument(
@@ -439,9 +604,16 @@ def build_parser():
 
 
 def read_lines(path):
+    # utf-8-sig / the stdin BOM strip below drop a leading byte-order mark, so a
+    # "CSV UTF-8" file exported from Excel does not turn its first header into
+    # "\ufeffname" and break --value-col by name. Without a BOM both are plain
+    # utf-8.
     if path is None:
-        return sys.stdin.read().splitlines(keepends=True)
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        data = sys.stdin.read()
+        if data.startswith("\ufeff"):
+            data = data[1:]
+        return data.splitlines(keepends=True)
+    with open(path, "r", encoding="utf-8-sig", errors="replace") as fh:
         return fh.readlines()
 
 
@@ -473,13 +645,30 @@ def main(argv=None):
         print("barcat: --log does not apply to --spark (a sparkline has its own ramp)",
               file=sys.stderr)
         return 2
+    # Column mode reads named/indexed columns of a table, not a bare-number
+    # stream, so it cannot combine with --spark/--hist; and --label-col is
+    # meaningless without a value column to pair it with.
+    if args.value_col is not None and (args.spark or args.hist):
+        print("barcat: --value-col reads table columns, not a bare-number stream; "
+              "drop --spark/--hist", file=sys.stderr)
+        return 2
+    if args.label_col is not None and args.value_col is None:
+        print("barcat: --label-col needs --value-col", file=sys.stderr)
+        return 2
 
     if args.spark:
         nums, skipped = parse_numbers(lines)
         if not nums:
             print("barcat: no numbers on input", file=sys.stderr)
             return 1
-        for line in render_spark(nums, color):
+        # With an explicit --width, bucket a longer stream down to that many
+        # glyphs (each the mean of its slice); shorter streams are unchanged.
+        spark_vals = nums
+        if args.width is not None:
+            sw = max(1, min(args.width, MAX_WIDTH))
+            if sw < len(nums):
+                spark_vals = bucket_means(nums, sw)
+        for line in render_spark(nums, color, spark_values=spark_vals):
             print(line)
         if skipped:
             print(f"barcat: skipped {len(skipped)} non-numeric token(s)", file=sys.stderr)
@@ -500,6 +689,41 @@ def main(argv=None):
             print(line)
         if skipped:
             print(f"barcat: skipped {len(skipped)} non-numeric token(s)", file=sys.stderr)
+        return 0
+
+    if args.value_col is not None:
+        delimiter, derr = resolve_delimiter(args.delimiter)
+        if derr:
+            print(f"barcat: {derr}", file=sys.stderr)
+            return 2
+        rows, skipped, cerr = parse_columns(
+            lines, args.value_col, args.label_col, delimiter, args.header
+        )
+        if cerr:
+            print(f"barcat: {cerr}", file=sys.stderr)
+            return 2
+        if not rows:
+            print(
+                f"barcat: no usable rows from the selected columns"
+                + (f" ({len(skipped)} skipped)" if skipped else "")
+                + ". Check --value-col and --delimiter.",
+                file=sys.stderr,
+            )
+            return 1
+        if args.log:
+            nonpos = sum(1 for _, v in rows if v <= 0)
+            if nonpos:
+                print(
+                    f"barcat: --log needs all values > 0 ({nonpos} are not); "
+                    "drop --log or filter them",
+                    file=sys.stderr,
+                )
+                return 1
+        for line in render_bars(rows, width, color, log=args.log):
+            print(line)
+        if skipped:
+            print(f"barcat: skipped {len(skipped)} row(s) with no usable value",
+                  file=sys.stderr)
         return 0
 
     rows, skipped = parse_pairs(lines)
