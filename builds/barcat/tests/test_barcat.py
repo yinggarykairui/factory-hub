@@ -702,5 +702,283 @@ class Main(unittest.TestCase):
         self.assertTrue(out.splitlines()[2].endswith("1M"))
 
 
+class AllocCells(unittest.TestCase):
+    def test_sums_to_total(self):
+        for vals, total in (([1, 1, 1], 10), ([5, 3, 2], 7), ([80, 60, 20], 25)):
+            self.assertEqual(sum(bc._alloc_cells(vals, total)), total)
+
+    def test_zero_value_gets_zero(self):
+        self.assertEqual(bc._alloc_cells([0, 5, 0], 10), [0, 10, 0])
+
+    def test_all_zero_or_nonpositive_total(self):
+        self.assertEqual(bc._alloc_cells([0, 0], 10), [0, 0])
+        self.assertEqual(bc._alloc_cells([1, 2], 0), [0, 0])
+
+    def test_proportional_with_remainder(self):
+        # 1:1:1 over 10 -> 4/3/3 (largest remainders get the leftovers), sums 10
+        self.assertEqual(sum(bc._alloc_cells([1, 1, 1], 10)), 10)
+        self.assertEqual(max(bc._alloc_cells([1, 1, 1], 10)), 4)
+
+
+class ParseMultiColumns(unittest.TestCase):
+    def test_by_name_with_header(self):
+        lines = ["region,q1,q2\n", "north,80,60\n", "south,40,90\n"]
+        rows, names, skipped, err = bc.parse_multi_columns(lines, "q1,q2", "region", ",", False)
+        self.assertIsNone(err)
+        self.assertEqual(names, ["q1", "q2"])
+        self.assertEqual(rows, [("north", [80.0, 60.0]), ("south", [40.0, 90.0])])
+        self.assertEqual(skipped, [])
+
+    def test_by_index_no_header(self):
+        lines = ["north,80,60\n", "south,40,90\n"]
+        rows, names, _, err = bc.parse_multi_columns(lines, "1,2", "0", ",", False)
+        self.assertIsNone(err)
+        self.assertEqual(names, ["1", "2"])
+        self.assertEqual(rows, [("north", [80.0, 60.0]), ("south", [40.0, 90.0])])
+
+    def test_negative_index_from_end(self):
+        lines = ["north,80,60\n", "south,40,90\n"]
+        rows, names, _, err = bc.parse_multi_columns(lines, "-2,-1", "0", ",", False)
+        self.assertIsNone(err)
+        self.assertEqual(rows, [("north", [80.0, 60.0]), ("south", [40.0, 90.0])])
+
+    def test_whole_row_skipped_on_one_bad_cell(self):
+        # multi-series needs every series present; a single bad cell drops the row
+        lines = ["region,q1,q2\n", "a,5,7\n", "b,x,9\n", "c,3,4\n"]
+        rows, _, skipped, err = bc.parse_multi_columns(lines, "q1,q2", "region", ",", False)
+        self.assertIsNone(err)
+        self.assertEqual(rows, [("a", [5.0, 7.0]), ("c", [3.0, 4.0])])
+        self.assertEqual(len(skipped), 1)
+
+    def test_nonfinite_cell_skips_row(self):
+        lines = ["a,1,nan\n", "b,2,3\n"]
+        rows, _, skipped, err = bc.parse_multi_columns(lines, "1,2", "0", ",", False)
+        self.assertEqual(rows, [("b", [2.0, 3.0])])
+        self.assertEqual(len(skipped), 1)
+
+    def test_bad_name_is_setup_error(self):
+        lines = ["a,b\n", "1,2\n"]
+        rows, names, skipped, err = bc.parse_multi_columns(lines, "a,nope", None, ",", False)
+        self.assertEqual(rows, [])
+        self.assertIn("not found", err)
+
+    def test_out_of_range_named_index_is_setup_error(self):
+        lines = ["a,b\n", "1,2\n"]
+        rows, _, _, err = bc.parse_multi_columns(lines, "0,9", None, ",", True)
+        self.assertIn("out of range", err)
+
+    def test_empty_spec_is_setup_error(self):
+        rows, _, _, err = bc.parse_multi_columns(["a,1\n"], ",,", None, ",", False)
+        self.assertIn("at least one column", err)
+
+    def test_no_label_col_uses_row_number(self):
+        lines = ["10,20\n", "30,40\n"]
+        rows, _, _, err = bc.parse_multi_columns(lines, "0,1", None, ",", False)
+        self.assertEqual(rows, [("1", [10.0, 20.0]), ("2", [30.0, 40.0])])
+
+    def test_single_series(self):
+        lines = ["a,10\n", "b,20\n"]
+        rows, names, _, err = bc.parse_multi_columns(lines, "1", "0", ",", False)
+        self.assertEqual(names, ["1"])
+        self.assertEqual(rows, [("a", [10.0]), ("b", [20.0])])
+
+
+class RenderGrouped(unittest.TestCase):
+    def test_row_per_series_plus_legend(self):
+        rows = [("north", [80.0, 60.0]), ("south", [40.0, 90.0])]
+        out = bc.render_grouped(rows, ["q1", "q2"], 60, False)
+        # 2 labels x 2 series + 1 legend line
+        self.assertEqual(len(out), 5)
+        self.assertTrue(out[-1].startswith("series:"))
+        self.assertIn("q1", out[-1])
+        self.assertIn("q2", out[-1])
+
+    def test_label_printed_once_per_group(self):
+        rows = [("north", [80.0, 60.0])]
+        out = bc.render_grouped(rows, ["q1", "q2"], 60, False)
+        self.assertTrue(out[0].lstrip().startswith("north"))
+        self.assertFalse(out[1].lstrip().startswith("north"))
+
+    def test_values_printed(self):
+        rows = [("north", [80.0, 60.0])]
+        out = bc.render_grouped(rows, ["q1", "q2"], 60, False)
+        self.assertTrue(out[0].rstrip().endswith("80"))
+        self.assertTrue(out[1].rstrip().endswith("60"))
+
+    def test_color_escapes_only_when_enabled(self):
+        rows = [("a", [1.0, 2.0])]
+        self.assertNotIn("\x1b", "\n".join(bc.render_grouped(rows, ["x", "y"], 60, False)))
+        self.assertIn("\x1b", "\n".join(bc.render_grouped(rows, ["x", "y"], 60, True)))
+
+    def test_global_scale_across_series(self):
+        # the largest value anywhere fills the bar; a value half of it is ~half
+        rows = [("a", [100.0, 50.0])]
+        out = bc.render_grouped(rows, ["x", "y"], 80, False)
+        bar0 = out[0].split("x")[1].rsplit("100", 1)[0]
+        bar1 = out[1].split("y")[1].rsplit("50", 1)[0]
+        self.assertGreater(len(bar0.strip()), len(bar1.strip()))
+
+
+class RenderStacked(unittest.TestCase):
+    def test_one_bar_per_label_plus_legend(self):
+        rows = [("north", [80.0, 60.0, 20.0]), ("south", [40.0, 90.0, 30.0])]
+        out = bc.render_stacked(rows, ["q1", "q2", "q3"], 60, False)
+        self.assertEqual(len(out), 3)  # 2 bars + legend
+        self.assertTrue(out[-1].startswith("series:"))
+
+    def test_total_is_printed(self):
+        rows = [("north", [80.0, 60.0, 20.0])]
+        out = bc.render_stacked(rows, ["q1", "q2", "q3"], 60, False)
+        self.assertTrue(out[0].rstrip().endswith("160"))
+
+    def test_segments_separated_without_color(self):
+        rows = [("north", [80.0, 60.0, 20.0])]
+        out = bc.render_stacked(rows, ["q1", "q2", "q3"], 60, False)
+        self.assertIn("│", out[0])  # separators carved between segments
+
+    def test_no_separator_with_color_but_colored_segments(self):
+        rows = [("north", [80.0, 60.0, 20.0])]
+        out = bc.render_stacked(rows, ["q1", "q2", "q3"], 60, True)
+        self.assertNotIn("│", out[0])
+        self.assertGreaterEqual(out[0].count("\x1b[38;5;"), 3)  # three colored segments
+
+    def test_bar_width_equal_for_equal_totals(self):
+        # two labels with the same total get the same bar length (comparable)
+        import unicodedata
+        def dw(s):
+            return sum(0 if unicodedata.combining(c) else
+                       (2 if unicodedata.east_asian_width(c) in ("W", "F") else 1) for c in s)
+        rows = [("a", [80.0, 60.0, 20.0]), ("b", [50.0, 50.0, 60.0])]
+        out = bc.render_stacked(rows, ["q1", "q2", "q3"], 60, False)
+        bar_a = out[0][out[0].index(" ") + 1: out[0].rstrip().rindex(" ")]
+        bar_b = out[1][out[1].index(" ") + 1: out[1].rstrip().rindex(" ")]
+        self.assertEqual(dw(bar_a.strip("│").replace("│", "")) + bar_a.count("│"),
+                         dw(bar_b.strip("│").replace("│", "")) + bar_b.count("│"))
+
+    def test_nonzero_total_shows_a_sliver(self):
+        rows = [("big", [1000.0]), ("tiny", [1.0])]
+        out = bc.render_stacked(rows, ["v"], 40, False)
+        # the tiny bar is nonempty (at least one glyph) despite the dominating one
+        bar_tiny = out[1].split(" ", 1)[1].rstrip()
+        self.assertTrue(any(ch in bar_tiny for ch in bc.FULL_BLOCK))
+
+
+class RenderLegend(unittest.TestCase):
+    def test_plain_lists_names_in_order(self):
+        line = bc.render_legend(["q1", "q2", "q3"], False)
+        self.assertEqual(line.index("q1") < line.index("q2") < line.index("q3"), True)
+        self.assertNotIn("\x1b", line)
+
+    def test_color_has_swatch_per_series(self):
+        line = bc.render_legend(["a", "b"], True)
+        self.assertEqual(line.count("\x1b[38;5;"), 2)
+
+
+class MainMultiSeries(unittest.TestCase):
+    """End-to-end exit codes and output for --value-cols / --stacked."""
+
+    def _run(self, argv, stdin_text):
+        import io
+        import sys
+        old_in, old_out, old_err = sys.stdin, sys.stdout, sys.stderr
+        sys.stdin = io.StringIO(stdin_text)
+        sys.stdout = io.StringIO()
+        sys.stderr = io.StringIO()
+        try:
+            code = bc.main(argv)
+            return code, sys.stdout.getvalue(), sys.stderr.getvalue()
+        finally:
+            sys.stdin, sys.stdout, sys.stderr = old_in, old_out, old_err
+
+    CSV = "region,q1,q2,q3\nNorth,80,60,20\nSouth,40,90,30\nEast,55,15,70\n"
+
+    def test_grouped_default(self):
+        code, out, err = self._run(
+            ["--label-col", "region", "--value-cols", "q1,q2,q3", "--no-color"], self.CSV)
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 3 * 3 + 1)  # 3 labels x 3 series + legend
+        self.assertTrue(lines[-1].startswith("series:"))
+
+    def test_stacked(self):
+        code, out, err = self._run(
+            ["--label-col", "region", "--value-cols", "q1,q2,q3", "--stacked", "--no-color"],
+            self.CSV)
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 3 + 1)  # 3 bars + legend
+        self.assertTrue(lines[0].rstrip().endswith("160"))
+
+    def test_log_rejected(self):
+        code, out, err = self._run(
+            ["--value-cols", "1,2", "--log", "--no-color"], self.CSV)
+        self.assertEqual(code, 2)
+        self.assertIn("--log", err)
+        self.assertEqual(out, "")
+
+    def test_spark_conflict(self):
+        code, out, err = self._run(["--value-cols", "1,2", "--spark", "--no-color"], self.CSV)
+        self.assertEqual(code, 2)
+        self.assertIn("bare-number stream", err)
+
+    def test_value_col_and_value_cols_conflict(self):
+        code, out, err = self._run(
+            ["--value-col", "1", "--value-cols", "2,3", "--no-color"], self.CSV)
+        self.assertEqual(code, 2)
+        self.assertIn("pick one", err)
+
+    def test_stacked_without_value_cols(self):
+        code, out, err = self._run(["--stacked", "--no-color"], "a 5\n")
+        self.assertEqual(code, 2)
+        self.assertIn("--stacked needs", err)
+
+    def test_negative_value_rejected(self):
+        code, out, err = self._run(
+            ["--value-cols", "0,1", "--no-color"], "5,-3\n")
+        self.assertEqual(code, 1)
+        self.assertIn(">= 0", err)
+        self.assertEqual(out, "")
+
+    def test_garbage_cell_skipped_not_fatal(self):
+        code, out, err = self._run(
+            ["--label-col", "region", "--value-cols", "q1,q2", "--no-color"],
+            "region,q1,q2\nA,5,7\nB,x,9\nC,3,4\n")
+        self.assertEqual(code, 0)
+        self.assertIn("skipped 1", err)
+        # A and C present (2 labels x 2 series), B dropped
+        self.assertEqual(len([l for l in out.splitlines() if not l.startswith("series:")]), 4)
+
+    def test_no_usable_rows_exits_1(self):
+        code, out, err = self._run(
+            ["--label-col", "region", "--value-cols", "q1", "--no-color"],
+            "region,q1\nA,x\nB,y\n")
+        self.assertEqual(code, 1)
+        self.assertIn("no usable rows", err)
+
+    def test_empty_input_exits_1(self):
+        code, out, err = self._run(["--value-cols", "0,1", "--no-color"], "")
+        self.assertEqual(code, 1)
+
+    def test_bad_column_name_exits_2(self):
+        code, out, err = self._run(
+            ["--label-col", "region", "--value-cols", "q1,nope", "--no-color"], self.CSV)
+        self.assertEqual(code, 2)
+        self.assertIn("not found", err)
+
+    def test_narrow_width_no_crash(self):
+        code, out, err = self._run(
+            ["--label-col", "region", "--value-cols", "q1,q2,q3", "--no-color", "-w", "20"],
+            self.CSV)
+        self.assertEqual(code, 0)
+        self.assertTrue(len(out.splitlines()) >= 4)
+
+    def test_tsv_via_delimiter(self):
+        code, out, err = self._run(
+            ["--label-col", "0", "--value-cols", "1,2", "--delimiter", "tab", "--no-color"],
+            "north\t80\t60\nsouth\t40\t90\n")
+        self.assertEqual(code, 0)
+        self.assertEqual(len([l for l in out.splitlines() if not l.startswith("series:")]), 4)
+
+
 if __name__ == "__main__":
     unittest.main()
