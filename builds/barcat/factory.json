@@ -1,5 +1,5 @@
 {
-  "description": "Pipe it `label value` lines and it draws a terminal bar chart — like cat, but with bars. Auto-scaled Unicode bars, a negative baseline, compact numbers, a --spark sparkline (bucket long streams with --width), a --hist histogram, a --log scale, --value-col/--label-col to chart CSV or TSV columns by name or index, and --value-cols for grouped or --stacked multi-series bars. Python 3, stdlib only.",
+  "description": "Pipe it `label value` lines and it draws a terminal bar chart — like cat, but with bars. Auto-scaled Unicode bars, a negative baseline, compact numbers, a --spark sparkline, a --hist histogram, a --log scale, CSV/TSV columns by name or index, and --value-cols grouped or --stacked multi-series bars. Python 3, stdlib only.",
   "topics": ["cli", "terminal", "bar-chart", "histogram", "sparkline", "stacked-bar-chart", "csv", "tsv", "dataviz", "ascii-art", "unicode", "stdin", "dev-tool", "python", "stdlib-only", "zero-dependency"],
   "pages": false
 }
