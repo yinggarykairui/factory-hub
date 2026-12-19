@@ -4,8 +4,9 @@
 Reads `label value` pairs from stdin or a file and draws proportional,
 auto-scaled horizontal bars. `--spark` turns a stream of bare numbers into a
 one-line sparkline; `--hist` bins a stream of bare numbers into a frequency
-chart; `--log` scales bar lengths logarithmically. Standard library only; no
-dependencies, no build step.
+chart; `--log` scales bar lengths logarithmically. `--value-cols` charts
+several numeric columns of a CSV/TSV as grouped or (with `--stacked`) stacked
+bars. Standard library only; no dependencies, no build step.
 """
 import argparse
 import csv
@@ -14,7 +15,7 @@ import os
 import sys
 import unicodedata
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 # Upper bound on histogram bin count. More bins than this never read as a
 # chart in a terminal and would only print thousands of near-empty rows from
@@ -253,6 +254,81 @@ def parse_columns(lines, value_col, label_col, delimiter, force_header):
     return rows, skipped, None
 
 
+def parse_multi_columns(lines, value_cols, label_col, delimiter, force_header):
+    """Parse delimited rows into several numeric series per label.
+
+    `value_cols` is a comma-separated list of column specs (header names or
+    0-based indices, negatives from the end). Returns
+    (rows, series_names, skipped, error). On a fatal setup problem (bad column
+    spec, bad delimiter, empty series list, out-of-range named index) `error`
+    is set and the rest are empty. Otherwise rows is a list of
+    (label, [v0, v1, ...]) with one float per selected column, series_names are
+    the column names for the legend (the header cell when a header is present,
+    else the spec as typed), and skipped records data rows dropped because a
+    selected cell was missing, non-numeric, or non-finite. A row needs *every*
+    selected column present and finite — a partial row cannot be grouped or
+    stacked honestly — so one bad cell skips the whole row.
+    """
+    specs = [s.strip() for s in value_cols.split(",")]
+    specs = [s for s in specs if s != ""]
+    if not specs:
+        return [], [], [], "--value-cols needs at least one column"
+    reader = csv.reader(lines, delimiter=delimiter)
+    records = [r for r in reader if any(c.strip() for c in r)]
+    if not records:
+        return [], [], [], None
+    named = any(_is_name(s) for s in specs) or _is_name(label_col)
+    has_header = force_header or named
+    header = [c.strip() for c in records[0]] if has_header else None
+    data = records[1:] if has_header else records
+    indices = []
+    names = []
+    for spec in specs:
+        idx, err = _resolve_col(spec, header)
+        if err:
+            return [], [], [], err
+        err = _check_header_range(idx, header, "value")
+        if err:
+            return [], [], [], err
+        indices.append(idx)
+        names.append(header[idx] if header is not None else spec)
+    li = None
+    if label_col is not None:
+        li, err = _resolve_col(label_col, header)
+        if err:
+            return [], [], [], err
+        err = _check_header_range(li, header, "label")
+        if err:
+            return [], [], [], err
+    rows, skipped = [], []
+    for rownum, rec in enumerate(data, start=1):
+        vals = []
+        bad = None
+        for idx in indices:
+            if not -len(rec) <= idx < len(rec):
+                bad = "column out of range"
+                break
+            tok = rec[idx].strip()
+            try:
+                v = float(tok)
+            except ValueError:
+                bad = f"value {tok!r} not a number"
+                break
+            if math.isnan(v) or math.isinf(v):
+                bad = f"value {tok!r} not finite"
+                break
+            vals.append(v)
+        if bad is not None:
+            skipped.append((delimiter.join(rec), bad))
+            continue
+        if li is not None and -len(rec) <= li < len(rec):
+            label = rec[li].strip() or str(rownum)
+        else:
+            label = str(rownum)
+        rows.append((sanitize_label(label), vals))
+    return rows, names, skipped, None
+
+
 def _check_header_range(idx, header, which):
     """When a header is present its width is known, so an index beyond it is an
     unambiguous mistake (a typo'd column number) — report it as a setup error
@@ -486,6 +562,117 @@ def render_bars(rows, width, color, log=False):
     return out
 
 
+def _alloc_cells(values, total_cells):
+    """Split `total_cells` whole cells among `values` in proportion to their
+    magnitude, using the largest-remainder method so the parts sum to exactly
+    `total_cells`. A zero value gets zero cells. Used to partition a stacked
+    bar into per-series segments without the rounding drift that independent
+    rounding would leave."""
+    s = sum(values)
+    if total_cells <= 0 or s <= 0:
+        return [0] * len(values)
+    exact = [v / s * total_cells for v in values]
+    floors = [int(e) for e in exact]
+    remainder = total_cells - sum(floors)
+    # hand the leftover cells to the largest fractional parts, biggest first
+    order = sorted(range(len(values)), key=lambda i: exact[i] - floors[i], reverse=True)
+    for i in order[:remainder]:
+        floors[i] += 1
+    return floors
+
+
+def render_legend(series_names, color):
+    """One line mapping each series to its palette color (and segment order).
+
+    With color: a colored swatch before each name. Without: names joined by a
+    bar so a reader can count stacked segments left to right. Dim when color is
+    on, matching the spark summary line."""
+    parts = []
+    for i, name in enumerate(series_names):
+        code = PALETTE[i % len(PALETTE)]
+        if color:
+            parts.append(f"\x1b[38;5;{code}m██\x1b[0m {name}")
+        else:
+            parts.append(name)
+    if color:
+        return f"{DIM}series:{RESET}  " + "   ".join(parts)
+    return "series:  " + "  │  ".join(parts)
+
+
+def render_grouped(rows, series_names, width, color):
+    """Grouped bars: N adjacent bars per label, one per series, on a single
+    global scale so every bar is comparable. The label prints once per group;
+    each series row carries its own tag and value. All values are >= 0 here
+    (main() rejects negatives before this)."""
+    if not rows:
+        return []
+    ns = len(series_names)
+    all_vals = [v for _, vals in rows for v in vals]
+    scale = max(all_vals) if all_vals else 0.0
+    scale = scale or 1.0
+    label_w = max(display_width(l) for l, _ in rows)
+    tag_w = max((display_width(s) for s in series_names), default=0)
+    val_strs = [[format_number(v) for v in vals] for _, vals in rows]
+    val_w = max((len(s) for row in val_strs for s in row), default=1)
+    chrome = label_w + 1 + tag_w + 1 + 1 + val_w + 1
+    bar_area = max(8, width - chrome)
+    out = []
+    for r, (label, vals) in enumerate(rows):
+        for s in range(ns):
+            code = PALETTE[s % len(PALETTE)]
+            lbl = pad_left(label, label_w) if s == 0 else " " * label_w
+            tag = series_names[s] + " " * (tag_w - display_width(series_names[s]))
+            bar = bar_cells(vals[s] / scale, bar_area)
+            line = f"{lbl} {tag} {colorize(bar, code, color)} {val_strs[r][s]}"
+            out.append(line.rstrip())
+    out.append(render_legend(series_names, color))
+    return out
+
+
+def render_stacked(rows, series_names, width, color):
+    """Stacked bars: one bar per label, the series laid end to end, bar length
+    proportional to the label's series total. The total prints at the bar's
+    end. Color separates the segments; without color a thin separator is carved
+    out of each segment after the first so the boundaries stay visible and every
+    bar keeps the same total width (comparable across labels). All values >= 0."""
+    if not rows:
+        return []
+    totals = [sum(vals) for _, vals in rows]
+    scale = max(totals) if totals else 0.0
+    scale = scale or 1.0
+    label_w = max(display_width(l) for l, _ in rows)
+    val_strs = [format_number(t) for t in totals]
+    val_w = max(len(s) for s in val_strs)
+    chrome = label_w + 1 + 1 + val_w + 1
+    bar_area = max(8, width - chrome)
+    out = []
+    for r, (label, vals) in enumerate(rows):
+        total = totals[r]
+        bar_len = round(total / scale * bar_area) if total > 0 else 0
+        if total > 0 and bar_len == 0:
+            bar_len = 1  # a nonzero total always shows at least a sliver
+        seg_cells = _alloc_cells(vals, bar_len)
+        pieces = []
+        first_drawn = True
+        for s, cells in enumerate(seg_cells):
+            if cells <= 0:
+                continue
+            code = PALETTE[s % len(PALETTE)]
+            if color:
+                pieces.append(colorize(FULL_BLOCK * cells, code, color))
+            elif first_drawn:
+                pieces.append(FULL_BLOCK * cells)
+            else:
+                # carve one separator cell out of this segment's budget so the
+                # bar's total width stays exactly bar_len
+                pieces.append("│" + FULL_BLOCK * (cells - 1))
+            first_drawn = False
+        bar = "".join(pieces)
+        out.append(f"{pad_left(label, label_w)} {bar} {val_strs[r]}".rstrip())
+    out.append(render_legend(series_names, color))
+    return out
+
+
 def render_spark(nums, color, spark_values=None):
     """Render a sparkline plus a summary line.
 
@@ -542,6 +729,8 @@ def build_parser():
             "  seq 1 100 | barcat --hist\n"
             "  du -sb * | barcat --log      # sizes spanning orders of magnitude\n"
             "  barcat sales.csv --label-col region --value-col revenue  # CSV columns\n"
+            "  barcat sales.csv --label-col region --value-cols q1,q2,q3  # grouped series\n"
+            "  barcat sales.csv --label-col region --value-cols q1,q2,q3 --stacked\n"
             "  barcat data.txt --width 60 --no-color\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -580,19 +769,31 @@ def build_parser():
              "or 0-based index (negatives count from the end). Enables column mode",
     )
     p.add_argument(
+        "--value-cols", metavar="COLS", default=None,
+        help="chart several numeric series from a delimited file: a comma list of "
+             "columns, each by header name or 0-based index (e.g. q1,q2,q3 or 1,2,3). "
+             "Draws grouped bars by default, or stacked with --stacked. Enables "
+             "column mode. v0 needs all values >= 0 (no --log)",
+    )
+    p.add_argument(
+        "--stacked", action="store_true",
+        help="with --value-cols, stack the series into one bar per label (length is "
+             "the series total) instead of drawing them grouped side by side",
+    )
+    p.add_argument(
         "--label-col", metavar="COL", default=None,
-        help="the label column for --value-col mode, by header name or 0-based "
-             "index (negatives from the end; default: the row number)",
+        help="the label column for --value-col / --value-cols mode, by header name "
+             "or 0-based index (negatives from the end; default: the row number)",
     )
     p.add_argument(
         "--delimiter", metavar="D", default=None,
-        help=r"column delimiter for --value-col mode (default ',', use '\t' or "
-             "'tab' for TSV)",
+        help=r"column delimiter for --value-col/--value-cols mode (default ',', use "
+             r"'\t' or 'tab' for TSV)",
     )
     p.add_argument(
         "--header", action="store_true",
-        help="treat the first row as a header in --value-col mode (implied when a "
-             "column is named)",
+        help="treat the first row as a header in --value-col/--value-cols mode "
+             "(implied when a column is named)",
     )
     p.add_argument("--no-color", action="store_true", help="never emit ANSI color")
     p.add_argument(
@@ -648,12 +849,20 @@ def main(argv=None):
     # Column mode reads named/indexed columns of a table, not a bare-number
     # stream, so it cannot combine with --spark/--hist; and --label-col is
     # meaningless without a value column to pair it with.
-    if args.value_col is not None and (args.spark or args.hist):
-        print("barcat: --value-col reads table columns, not a bare-number stream; "
-              "drop --spark/--hist", file=sys.stderr)
+    if (args.value_col is not None or args.value_cols is not None) and (args.spark or args.hist):
+        print("barcat: --value-col/--value-cols read table columns, not a bare-number "
+              "stream; drop --spark/--hist", file=sys.stderr)
         return 2
-    if args.label_col is not None and args.value_col is None:
-        print("barcat: --label-col needs --value-col", file=sys.stderr)
+    if args.value_col is not None and args.value_cols is not None:
+        print("barcat: --value-col (one series) and --value-cols (several) are "
+              "different modes; pick one", file=sys.stderr)
+        return 2
+    if args.stacked and args.value_cols is None:
+        print("barcat: --stacked needs --value-cols (it stacks several series into "
+              "one bar)", file=sys.stderr)
+        return 2
+    if args.label_col is not None and args.value_col is None and args.value_cols is None:
+        print("barcat: --label-col needs --value-col or --value-cols", file=sys.stderr)
         return 2
 
     if args.spark:
@@ -724,6 +933,48 @@ def main(argv=None):
         if skipped:
             print(f"barcat: skipped {len(skipped)} row(s) with no usable value",
                   file=sys.stderr)
+        return 0
+
+    if args.value_cols is not None:
+        if args.log:
+            print("barcat: --log does not apply to --value-cols (multi-series) in v0",
+                  file=sys.stderr)
+            return 2
+        delimiter, derr = resolve_delimiter(args.delimiter)
+        if derr:
+            print(f"barcat: {derr}", file=sys.stderr)
+            return 2
+        rows, series_names, skipped, cerr = parse_multi_columns(
+            lines, args.value_cols, args.label_col, delimiter, args.header
+        )
+        if cerr:
+            print(f"barcat: {cerr}", file=sys.stderr)
+            return 2
+        if not rows:
+            print(
+                "barcat: no usable rows from the selected columns"
+                + (f" ({len(skipped)} skipped)" if skipped else "")
+                + ". Check --value-cols and --delimiter.",
+                file=sys.stderr,
+            )
+            return 1
+        neg = sum(1 for _, vals in rows for v in vals if v < 0)
+        if neg:
+            print(
+                f"barcat: --value-cols needs all values >= 0 in v0 ({neg} are "
+                "negative); grouped/stacked bars with negatives are not yet supported",
+                file=sys.stderr,
+            )
+            return 1
+        if args.stacked:
+            render = render_stacked(rows, series_names, width, color)
+        else:
+            render = render_grouped(rows, series_names, width, color)
+        for line in render:
+            print(line)
+        if skipped:
+            print(f"barcat: skipped {len(skipped)} row(s) with a missing or "
+                  "non-numeric series cell", file=sys.stderr)
         return 0
 
     rows, skipped = parse_pairs(lines)
