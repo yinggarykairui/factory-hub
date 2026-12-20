@@ -1,0 +1,5 @@
+{
+  "description": "Pipe it CSV or TSV and it prints a GitHub-flavored Markdown table — aligned, padded, paste-ready. Give it --from-md and it goes the other way. Node.js, standard library only, zero dependencies, one file.",
+  "topics": ["cli", "markdown", "csv", "tsv", "markdown-table", "gfm", "converter", "table", "dev-tool", "nodejs", "javascript", "zero-dependency", "stdin", "pipe", "data-formatting"],
+  "pages": false
+}
