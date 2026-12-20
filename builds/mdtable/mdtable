@@ -1,0 +1,554 @@
+#!/usr/bin/env node
+"use strict";
+
+// mdtable — convert tabular data between CSV/TSV and GitHub-flavored Markdown
+// tables, both directions. Single file, Node standard library only, no deps.
+//
+// Forward (default): CSV/TSV in -> padded, aligned GFM table out.
+// Reverse (--from-md): a GFM table in -> CSV/TSV out.
+//
+// The file is both an executable and a requirable module: when run directly it
+// parses argv and runs; when required it exports its pieces for unit tests.
+// Node strips the shebang on require, so the two uses never collide.
+
+const fs = require("fs");
+
+const VERSION = "1.0.0";
+
+// --------------------------------------------------------------------------
+// display width
+// --------------------------------------------------------------------------
+
+// Column padding is by *display* columns, not code units: a combining mark
+// adds nothing, an East Asian wide/fullwidth glyph takes two. Without this a
+// table with CJK or emoji in one column would pad crooked. The ranges are the
+// common Wide/Fullwidth and zero-width blocks — enough to keep real-world text
+// aligned without shipping a full Unicode table.
+function charWidth(cp) {
+  if (cp === 0) return 0;
+  // zero-width: combining marks, ZWSP/ZWNJ/ZWJ, variation selectors
+  if (
+    (cp >= 0x0300 && cp <= 0x036f) ||
+    (cp >= 0x0483 && cp <= 0x0489) ||
+    (cp >= 0x0591 && cp <= 0x05bd) ||
+    (cp >= 0x0610 && cp <= 0x061a) ||
+    (cp >= 0x064b && cp <= 0x065f) ||
+    cp === 0x0670 ||
+    (cp >= 0x06d6 && cp <= 0x06dc) ||
+    (cp >= 0x1ab0 && cp <= 0x1aff) ||
+    (cp >= 0x1dc0 && cp <= 0x1dff) ||
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0x20d0 && cp <= 0x20f0) ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    (cp >= 0xfe20 && cp <= 0xfe2f)
+  ) {
+    return 0;
+  }
+  // wide / fullwidth
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) || // Hangul Jamo
+    (cp >= 0x2e80 && cp <= 0x303e) || // CJK radicals, Kangxi
+    (cp >= 0x3041 && cp <= 0x33ff) || // Hiragana..CJK compat
+    (cp >= 0x3400 && cp <= 0x4dbf) || // CJK Ext A
+    (cp >= 0x4e00 && cp <= 0x9fff) || // CJK Unified
+    (cp >= 0xa000 && cp <= 0xa4cf) || // Yi
+    (cp >= 0xac00 && cp <= 0xd7a3) || // Hangul syllables
+    (cp >= 0xf900 && cp <= 0xfaff) || // CJK compat ideographs
+    (cp >= 0xfe30 && cp <= 0xfe4f) || // CJK compat forms
+    (cp >= 0xff00 && cp <= 0xff60) || // fullwidth forms
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1faff) || // emoji & symbols
+    (cp >= 0x20000 && cp <= 0x3fffd) // CJK Ext B+
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+function displayWidth(str) {
+  let w = 0;
+  for (const ch of str) w += charWidth(ch.codePointAt(0));
+  return w;
+}
+
+// --------------------------------------------------------------------------
+// CSV / delimited parsing (RFC 4180 style)
+// --------------------------------------------------------------------------
+
+// A quoted field may hold the delimiter, a newline, or a doubled quote ("").
+// Records end on an unquoted newline (\n, \r\n, or a lone \r). A trailing
+// newline does not make a phantom empty record; genuinely empty input is zero
+// records.
+function parseDelimited(text, delimiter) {
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1); // strip BOM
+  const records = [];
+  let field = "";
+  let record = [];
+  let inQuotes = false;
+  let started = false; // have we seen any content for the current record?
+  const n = text.length;
+
+  const pushField = () => {
+    record.push(field);
+    field = "";
+  };
+  const pushRecord = () => {
+    pushField();
+    records.push(record);
+    record = [];
+    started = false;
+  };
+
+  for (let i = 0; i < n; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      started = true;
+    } else if (ch === delimiter) {
+      pushField();
+      started = true;
+    } else if (ch === "\n") {
+      pushRecord();
+    } else if (ch === "\r") {
+      if (text[i + 1] === "\n") i++;
+      pushRecord();
+    } else {
+      field += ch;
+      started = true;
+    }
+  }
+  // flush the last record only if the file did not end on a record boundary
+  if (started || field.length > 0 || record.length > 0) pushRecord();
+  return records;
+}
+
+// --------------------------------------------------------------------------
+// number detection (for auto right-alignment)
+// --------------------------------------------------------------------------
+
+// A column is right-aligned when every non-empty data cell reads as a number:
+// optional sign, optional thousands grouping, an optional decimal part, an
+// optional exponent, an optional trailing percent, or a bare .5 form. A column
+// of empty cells stays left — there is nothing numeric to align.
+const NUM_RE =
+  /^[+-]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?([eE][+-]?\d+)?%?$|^[+-]?\.\d+%?$/;
+
+function isNumeric(s) {
+  const t = s.trim();
+  return t.length > 0 && NUM_RE.test(t);
+}
+
+// --------------------------------------------------------------------------
+// cell sanitizing for GFM output
+// --------------------------------------------------------------------------
+
+// A cell has to survive living between pipes on one line: a literal pipe is
+// escaped so it does not start a new column, newlines become <br> (the only
+// in-cell line break GFM honors), tabs become spaces, and other control
+// characters are dropped so a stray ESC cannot recolor the reader's terminal.
+function sanitizeCell(s) {
+  let out = s.replace(/\r\n?|\n/g, "<br>");
+  out = out.replace(/\t/g, " ");
+  // drop remaining C0/C1 controls (newlines already handled above)
+  out = out.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "");
+  out = out.replace(/\|/g, "\\|");
+  return out.trim();
+}
+
+// --------------------------------------------------------------------------
+// alignment
+// --------------------------------------------------------------------------
+
+const ALIGN = { LEFT: "left", RIGHT: "right", CENTER: "center" };
+
+// --align accepts: one word for all columns (left|right|center or l|r|c), a
+// compact per-column string (lrc), or a comma list (left,right,center). Short
+// specs leave the remaining columns on auto; long ones warn and ignore extras.
+function parseAlignSpec(spec, ncols) {
+  const word = { l: ALIGN.LEFT, left: ALIGN.LEFT, r: ALIGN.RIGHT, right: ALIGN.RIGHT, c: ALIGN.CENTER, center: ALIGN.CENTER };
+  const lc = spec.trim().toLowerCase();
+  let tokens;
+  if (word[lc]) {
+    tokens = new Array(ncols).fill(word[lc]);
+  } else if (lc.includes(",")) {
+    tokens = lc.split(",").map((t) => t.trim());
+  } else {
+    tokens = lc.split("");
+  }
+  const result = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const a = word[tokens[i]];
+    if (!a) throw new UsageError(`unknown alignment: ${tokens[i]}`, "--align takes left|right|center (or l|r|c), one per column");
+    result.push(a);
+  }
+  if (result.length > ncols) {
+    warn(`--align has ${result.length} entries but there are ${ncols} columns; extra ones ignored`);
+    result.length = ncols;
+  }
+  return result; // may be shorter than ncols; caller fills the rest with auto
+}
+
+function autoAlign(rows, col) {
+  let sawValue = false;
+  for (let r = 1; r < rows.length; r++) {
+    const cell = (rows[r][col] || "").trim();
+    if (cell === "") continue;
+    sawValue = true;
+    if (!isNumeric(cell)) return ALIGN.LEFT;
+  }
+  return sawValue ? ALIGN.RIGHT : ALIGN.LEFT;
+}
+
+function pad(str, width, align) {
+  const gap = width - displayWidth(str);
+  if (gap <= 0) return str;
+  if (align === ALIGN.RIGHT) return " ".repeat(gap) + str;
+  if (align === ALIGN.CENTER) {
+    const left = Math.floor(gap / 2);
+    return " ".repeat(left) + str + " ".repeat(gap - left);
+  }
+  return str + " ".repeat(gap);
+}
+
+function delimiterRowCell(width, align) {
+  // width is at least 3; a colon replaces a dash on the marked side(s).
+  const dashes = Math.max(width, 3);
+  if (align === ALIGN.RIGHT) return "-".repeat(dashes - 1) + ":";
+  if (align === ALIGN.CENTER) return ":" + "-".repeat(dashes - 2) + ":";
+  if (align === ALIGN.LEFT) return ":" + "-".repeat(dashes - 1);
+  return "-".repeat(dashes); // no explicit alignment
+}
+
+// --------------------------------------------------------------------------
+// forward: rows -> GFM table
+// --------------------------------------------------------------------------
+
+function toMarkdown(records, opts) {
+  if (records.length === 0) return "";
+  const ncols = records.reduce((m, r) => Math.max(m, r.length), 0);
+
+  let rows;
+  if (opts.noHeader) {
+    const header = [];
+    for (let c = 0; c < ncols; c++) header.push("col" + (c + 1));
+    rows = [header].concat(records);
+  } else {
+    rows = records;
+  }
+  // pad every row to ncols and sanitize each cell
+  rows = rows.map((r) => {
+    const padded = [];
+    for (let c = 0; c < ncols; c++) padded.push(sanitizeCell(r[c] == null ? "" : r[c]));
+    return padded;
+  });
+
+  // alignment per column
+  let aligns = new Array(ncols).fill(null);
+  if (opts.align) {
+    const spec = parseAlignSpec(opts.align, ncols);
+    for (let c = 0; c < ncols; c++) aligns[c] = spec[c] || autoAlign(rows, c);
+  } else {
+    for (let c = 0; c < ncols; c++) aligns[c] = autoAlign(rows, c);
+  }
+
+  // column widths (at least 3 for the delimiter dashes)
+  const widths = new Array(ncols).fill(3);
+  for (const r of rows) {
+    for (let c = 0; c < ncols; c++) widths[c] = Math.max(widths[c], displayWidth(r[c]));
+  }
+
+  const renderRow = (cells) =>
+    "| " + cells.map((cell, c) => pad(cell, widths[c], aligns[c])).join(" | ") + " |";
+
+  const lines = [];
+  lines.push(renderRow(rows[0]));
+  lines.push("| " + aligns.map((a, c) => delimiterRowCell(widths[c], a)).join(" | ") + " |");
+  for (let i = 1; i < rows.length; i++) lines.push(renderRow(rows[i]));
+  return lines.join("\n") + "\n";
+}
+
+// --------------------------------------------------------------------------
+// reverse: GFM table -> records -> CSV/TSV
+// --------------------------------------------------------------------------
+
+const DELIM_ROW_RE = /^\s*:?-{1,}:?\s*$/;
+
+function splitPipeRow(line) {
+  let s = line.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+  const cells = [];
+  let cur = "";
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\" && s[i + 1] === "|") {
+      cur += "|";
+      i++;
+    } else if (ch === "|") {
+      cells.push(cur);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur);
+  return cells.map((c) => c.replace(/<br\s*\/?>/gi, "\n").trim());
+}
+
+function isDelimiterRow(cells) {
+  return cells.length > 0 && cells.every((c) => DELIM_ROW_RE.test(c));
+}
+
+function fromMarkdown(text) {
+  const lines = text.split(/\r\n?|\n/);
+  const tableLines = lines.filter((l) => l.includes("|"));
+  if (tableLines.length === 0) {
+    // maybe a headerless single-column paste; fall back to non-empty lines
+    const bare = lines.map((l) => l.trim()).filter((l) => l.length > 0);
+    return bare.map((l) => [l]);
+  }
+  const records = [];
+  for (let i = 0; i < tableLines.length; i++) {
+    const cells = splitPipeRow(tableLines[i]);
+    // Drop only the GFM separator, which is always the one line right after
+    // the header (index 1). A *body* row that merely looks like dashes — "-"
+    // or "—" is the usual "no data" marker — is real data and is kept, so the
+    // round trip does not silently lose rows.
+    if (i === 1 && isDelimiterRow(cells)) continue;
+    records.push(cells);
+  }
+  return records;
+}
+
+// RFC-4180 quoting: a cell needs quotes when it holds the delimiter, a quote,
+// or a line break; internal quotes double.
+function csvCell(s, delimiter) {
+  if (s.includes(delimiter) || s.includes('"') || s.includes("\n") || s.includes("\r")) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
+}
+
+function toCSV(records, delimiter) {
+  return records.map((r) => r.map((c) => csvCell(c, delimiter)).join(delimiter)).join("\n") + (records.length ? "\n" : "");
+}
+
+// --------------------------------------------------------------------------
+// delimiter auto-detection
+// --------------------------------------------------------------------------
+
+// Guess from the first physical line: if it has tabs and at least as many tabs
+// as commas, it is tab-separated; otherwise comma. Explicit --tsv / --delimiter
+// always win. Documented heuristic, overridable — never a silent guess with no
+// way out.
+function detectDelimiter(text) {
+  let line = text;
+  const nl = text.search(/[\r\n]/);
+  if (nl >= 0) line = text.slice(0, nl);
+  const tabs = (line.match(/\t/g) || []).length;
+  const commas = (line.match(/,/g) || []).length;
+  if (tabs > 0 && tabs >= commas) return "\t";
+  return ",";
+}
+
+// --------------------------------------------------------------------------
+// CLI plumbing
+// --------------------------------------------------------------------------
+
+// A bad command line (unknown flag, missing flag value) exits 2, the usage
+// convention; a runtime I/O failure (no such file, a directory) exits 1, like
+// cat. Both carry an optional second advice line.
+class UsageError extends Error {
+  constructor(message, advice) {
+    super(message);
+    this.advice = advice;
+  }
+}
+
+class IOError extends Error {
+  constructor(message, advice) {
+    super(message);
+    this.advice = advice;
+  }
+}
+
+function warn(msg) {
+  process.stderr.write("mdtable: " + msg + "\n");
+}
+
+const HELP = `mdtable ${VERSION} — CSV/TSV <-> GitHub-flavored Markdown tables
+
+Usage:
+  mdtable [options] [file]          CSV/TSV in -> Markdown table out
+  mdtable --from-md [options] [file]  Markdown table in -> CSV/TSV out
+
+With no file, reads standard input.
+
+Options:
+  -f, --from-md          reverse: parse a Markdown table, print CSV (or TSV)
+  -t, --tsv              tab-separated in (forward) or out (--from-md)
+  -d, --delimiter <c>    input delimiter (forward) or output delimiter (--from-md)
+  -H, --no-header        treat every row as data; synthesize col1,col2,... headers
+  -a, --align <spec>     column alignment: left|right|center (or l|r|c),
+                         one word for all, a compact string (lrc), or a
+                         comma list (left,right,center). Default: auto
+                         (numeric columns right, everything else left).
+  -h, --help             show this help and exit
+  -V, --version          print version and exit
+
+Examples:
+  printf 'name,score\\nAda,97\\nGrace,88\\n' | mdtable
+  mdtable data.tsv --tsv
+  cat people.csv | mdtable --align lrc
+  mdtable --from-md README-snippet.md > data.csv
+  pbpaste | mdtable --from-md --tsv            # a pasted table back to TSV
+`;
+
+function parseArgs(argv) {
+  const opts = {
+    fromMd: false,
+    tsv: false,
+    delimiter: null,
+    noHeader: false,
+    align: null,
+    file: null,
+    help: false,
+    version: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "-h" || a === "--help") opts.help = true;
+    else if (a === "-V" || a === "--version") opts.version = true;
+    else if (a === "-f" || a === "--from-md") opts.fromMd = true;
+    else if (a === "-t" || a === "--tsv") opts.tsv = true;
+    else if (a === "-H" || a === "--no-header") opts.noHeader = true;
+    else if (a === "-d" || a === "--delimiter") {
+      if (i + 1 >= argv.length) throw new UsageError("--delimiter needs a value", "e.g. --delimiter ';'");
+      opts.delimiter = setDelimiter(argv[++i]);
+    } else if (a.startsWith("--delimiter=")) {
+      opts.delimiter = setDelimiter(a.slice("--delimiter=".length));
+    } else if (a === "-a" || a === "--align") {
+      if (i + 1 >= argv.length) throw new UsageError("--align needs a value", "e.g. --align lrc");
+      opts.align = argv[++i];
+    } else if (a.startsWith("--align=")) {
+      opts.align = a.slice("--align=".length);
+    } else if (a === "--") {
+      if (i + 1 < argv.length) opts.file = argv[++i];
+    } else if (a.startsWith("-") && a !== "-") {
+      throw new UsageError(`unknown option: ${a}`, "try: mdtable --help");
+    } else {
+      if (opts.file !== null) throw new UsageError(`unexpected extra argument: ${a}`, "mdtable takes at most one file");
+      opts.file = a;
+    }
+  }
+  return opts;
+}
+
+// let --delimiter '\t' mean a tab, the one escape a shell makes awkward to type
+function unescapeDelim(s) {
+  if (s === "\\t") return "\t";
+  if (s === "\\0") return "\0";
+  return s;
+}
+
+// A delimiter is one character: the help calls it <c>, and a multi-character
+// or empty value would never match a single input char, silently collapsing
+// every row into one cell. Reject it up front instead.
+function setDelimiter(raw) {
+  const d = unescapeDelim(raw);
+  if ([...d].length !== 1) {
+    throw new UsageError(`--delimiter must be a single character, not ${JSON.stringify(raw)}`, "e.g. --delimiter ';' or --delimiter '\\t'");
+  }
+  return d;
+}
+
+function readInput(file) {
+  if (file === null || file === "-") return fs.readFileSync(0, "utf8");
+  return fs.readFileSync(file, "utf8");
+}
+
+function run(argv) {
+  const opts = parseArgs(argv);
+  if (opts.help) {
+    process.stdout.write(HELP);
+    return 0;
+  }
+  if (opts.version) {
+    process.stdout.write(VERSION + "\n");
+    return 0;
+  }
+
+  let text;
+  try {
+    text = readInput(opts.file);
+  } catch (e) {
+    if (e.code === "ENOENT") throw new IOError(`no such file: ${opts.file}`, "give a readable path, or pipe on stdin");
+    if (e.code === "EISDIR") throw new IOError(`that is a directory: ${opts.file}`, "give a file, not a folder");
+    if (e.code === "EACCES") throw new IOError(`cannot read: ${opts.file}`, "check the file's permissions");
+    throw e;
+  }
+
+  if (opts.fromMd) {
+    const outDelim = opts.delimiter != null ? opts.delimiter : opts.tsv ? "\t" : ",";
+    if (opts.align) warn("--align is ignored with --from-md");
+    if (opts.noHeader) warn("--no-header is ignored with --from-md");
+    const records = fromMarkdown(text);
+    process.stdout.write(toCSV(records, outDelim));
+  } else {
+    const inDelim = opts.delimiter != null ? opts.delimiter : opts.tsv ? "\t" : detectDelimiter(text);
+    const records = parseDelimited(text, inDelim);
+    const md = toMarkdown(records, opts);
+    process.stdout.write(md);
+  }
+  return 0;
+}
+
+function main() {
+  try {
+    const code = run(process.argv.slice(2));
+    process.exit(code);
+  } catch (e) {
+    if (e instanceof UsageError || e instanceof IOError) {
+      process.stderr.write("mdtable: " + e.message + "\n");
+      if (e.advice) process.stderr.write("  " + e.advice + "\n");
+      process.exit(e instanceof UsageError ? 2 : 1);
+    }
+    process.stderr.write("mdtable: " + (e && e.message ? e.message : String(e)) + "\n");
+    process.exit(1);
+  }
+}
+
+module.exports = {
+  VERSION,
+  displayWidth,
+  parseDelimited,
+  isNumeric,
+  sanitizeCell,
+  parseAlignSpec,
+  autoAlign,
+  toMarkdown,
+  splitPipeRow,
+  isDelimiterRow,
+  fromMarkdown,
+  csvCell,
+  toCSV,
+  detectDelimiter,
+  parseArgs,
+  run,
+  ALIGN,
+};
+
+if (require.main === module) main();
