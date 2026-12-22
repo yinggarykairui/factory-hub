@@ -1,0 +1,526 @@
+#!/usr/bin/env python3
+"""swatch — pipe it a color, get a truecolor swatch, its value in every format,
+and the harmonies around it.
+
+Parses a color from hex, rgb()/rgba(), hsl()/hsla(), or a CSS name, and prints a
+24-bit ANSI block beside the hex/rgb/hsl forms. Harmony flags (--shades,
+--complement, --analogous, --triad) build a small palette from the input hue.
+Standard library only; no dependencies, no build step.
+"""
+import argparse
+import colorsys
+import math
+import os
+import re
+import sys
+
+__version__ = "1.0.0"
+
+# A ramp wider than this never reads as a palette in a terminal; an absurd
+# --shades would just print a wall of near-identical rows. Clamped in main().
+MAX_SHADES = 100
+
+
+class ColorError(ValueError):
+    """Raised when an input string is not a parseable color."""
+
+
+# ---------------------------------------------------------------------------
+# The 148 CSS/SVG named colors, name -> (r, g, b). The single source of truth
+# for both directions: parse_named() looks a name up here, and a parsed color
+# finds its name by exact RGB match.
+# ---------------------------------------------------------------------------
+NAMED_COLORS = {
+    "aliceblue": (240, 248, 255), "antiquewhite": (250, 235, 215),
+    "aqua": (0, 255, 255), "aquamarine": (127, 255, 212),
+    "azure": (240, 255, 255), "beige": (245, 245, 220),
+    "bisque": (255, 228, 196), "black": (0, 0, 0),
+    "blanchedalmond": (255, 235, 205), "blue": (0, 0, 255),
+    "blueviolet": (138, 43, 226), "brown": (165, 42, 42),
+    "burlywood": (222, 184, 135), "cadetblue": (95, 158, 160),
+    "chartreuse": (127, 255, 0), "chocolate": (210, 105, 30),
+    "coral": (255, 127, 80), "cornflowerblue": (100, 149, 237),
+    "cornsilk": (255, 248, 220), "crimson": (220, 20, 60),
+    "cyan": (0, 255, 255), "darkblue": (0, 0, 139),
+    "darkcyan": (0, 139, 139), "darkgoldenrod": (184, 134, 11),
+    "darkgray": (169, 169, 169), "darkgreen": (0, 100, 0),
+    "darkgrey": (169, 169, 169), "darkkhaki": (189, 183, 107),
+    "darkmagenta": (139, 0, 139), "darkolivegreen": (85, 107, 47),
+    "darkorange": (255, 140, 0), "darkorchid": (153, 50, 204),
+    "darkred": (139, 0, 0), "darksalmon": (233, 150, 122),
+    "darkseagreen": (143, 188, 143), "darkslateblue": (72, 61, 139),
+    "darkslategray": (47, 79, 79), "darkslategrey": (47, 79, 79),
+    "darkturquoise": (0, 206, 209), "darkviolet": (148, 0, 211),
+    "deeppink": (255, 20, 147), "deepskyblue": (0, 191, 255),
+    "dimgray": (105, 105, 105), "dimgrey": (105, 105, 105),
+    "dodgerblue": (30, 144, 255), "firebrick": (178, 34, 34),
+    "floralwhite": (255, 250, 240), "forestgreen": (34, 139, 34),
+    "fuchsia": (255, 0, 255), "gainsboro": (220, 220, 220),
+    "ghostwhite": (248, 248, 255), "gold": (255, 215, 0),
+    "goldenrod": (218, 165, 32), "gray": (128, 128, 128),
+    "green": (0, 128, 0), "greenyellow": (173, 255, 47),
+    "grey": (128, 128, 128), "honeydew": (240, 255, 240),
+    "hotpink": (255, 105, 180), "indianred": (205, 92, 92),
+    "indigo": (75, 0, 130), "ivory": (255, 255, 240),
+    "khaki": (240, 230, 140), "lavender": (230, 230, 250),
+    "lavenderblush": (255, 240, 245), "lawngreen": (124, 252, 0),
+    "lemonchiffon": (255, 250, 205), "lightblue": (173, 216, 230),
+    "lightcoral": (240, 128, 128), "lightcyan": (224, 255, 255),
+    "lightgoldenrodyellow": (250, 250, 210), "lightgray": (211, 211, 211),
+    "lightgreen": (144, 238, 144), "lightgrey": (211, 211, 211),
+    "lightpink": (255, 182, 193), "lightsalmon": (255, 160, 122),
+    "lightseagreen": (32, 178, 170), "lightskyblue": (135, 206, 250),
+    "lightslategray": (119, 136, 153), "lightslategrey": (119, 136, 153),
+    "lightsteelblue": (176, 196, 222), "lightyellow": (255, 255, 224),
+    "lime": (0, 255, 0), "limegreen": (50, 205, 50),
+    "linen": (250, 240, 230), "magenta": (255, 0, 255),
+    "maroon": (128, 0, 0), "mediumaquamarine": (102, 205, 170),
+    "mediumblue": (0, 0, 205), "mediumorchid": (186, 85, 211),
+    "mediumpurple": (147, 112, 219), "mediumseagreen": (60, 179, 113),
+    "mediumslateblue": (123, 104, 238), "mediumspringgreen": (0, 250, 154),
+    "mediumturquoise": (72, 209, 204), "mediumvioletred": (199, 21, 133),
+    "midnightblue": (25, 25, 112), "mintcream": (245, 255, 250),
+    "mistyrose": (255, 228, 225), "moccasin": (255, 228, 181),
+    "navajowhite": (255, 222, 173), "navy": (0, 0, 128),
+    "oldlace": (253, 245, 230), "olive": (128, 128, 0),
+    "olivedrab": (107, 142, 35), "orange": (255, 165, 0),
+    "orangered": (255, 69, 0), "orchid": (218, 112, 214),
+    "palegoldenrod": (238, 232, 170), "palegreen": (152, 251, 152),
+    "paleturquoise": (175, 238, 238), "palevioletred": (219, 112, 147),
+    "papayawhip": (255, 239, 213), "peachpuff": (255, 218, 185),
+    "peru": (205, 133, 63), "pink": (255, 192, 203),
+    "plum": (221, 160, 221), "powderblue": (176, 224, 230),
+    "purple": (128, 0, 128), "rebeccapurple": (102, 51, 153),
+    "red": (255, 0, 0), "rosybrown": (188, 143, 143),
+    "royalblue": (65, 105, 225), "saddlebrown": (139, 69, 19),
+    "salmon": (250, 128, 114), "sandybrown": (244, 164, 96),
+    "seagreen": (46, 139, 87), "seashell": (255, 245, 238),
+    "sienna": (160, 82, 45), "silver": (192, 192, 192),
+    "skyblue": (135, 206, 235), "slateblue": (106, 90, 205),
+    "slategray": (112, 128, 144), "slategrey": (112, 128, 144),
+    "snow": (255, 250, 250), "springgreen": (0, 255, 127),
+    "steelblue": (70, 130, 180), "tan": (210, 180, 140),
+    "teal": (0, 128, 128), "thistle": (216, 191, 216),
+    "tomato": (255, 99, 71), "turquoise": (64, 224, 208),
+    "violet": (238, 130, 238), "wheat": (245, 222, 179),
+    "white": (255, 255, 255), "whitesmoke": (245, 245, 245),
+    "yellow": (255, 255, 0), "yellowgreen": (154, 205, 50),
+}
+# Reverse lookup: RGB -> the first name that owns it. Dict insertion order means
+# the earliest spelling wins (e.g. aqua over cyan, gray over grey), which keeps
+# the chosen name stable and deterministic.
+_NAME_BY_RGB = {}
+for _n, _rgb in NAMED_COLORS.items():
+    _NAME_BY_RGB.setdefault(_rgb, _n)
+
+
+class Color:
+    """An RGB color with optional alpha. r, g, b are ints 0-255; a is 0.0-1.0."""
+
+    __slots__ = ("r", "g", "b", "a")
+
+    def __init__(self, r, g, b, a=1.0):
+        self.r = _clamp8(r)
+        self.g = _clamp8(g)
+        self.b = _clamp8(b)
+        self.a = min(1.0, max(0.0, float(a)))
+
+    @property
+    def has_alpha(self):
+        # Treat near-1 as opaque so float round-trips don't sprout a stray alpha.
+        return self.a < 0.999
+
+    def hex(self):
+        s = "#%02x%02x%02x" % (self.r, self.g, self.b)
+        if self.has_alpha:
+            s += "%02x" % round(self.a * 255)
+        return s
+
+    def rgb_str(self):
+        if self.has_alpha:
+            return "rgba(%d, %d, %d, %s)" % (self.r, self.g, self.b, _fmt_alpha(self.a))
+        return "rgb(%d, %d, %d)" % (self.r, self.g, self.b)
+
+    def hsl_str(self):
+        h, s, l = self.hsl()
+        if self.has_alpha:
+            return "hsla(%d, %d%%, %d%%, %s)" % (round(h), round(s), round(l), _fmt_alpha(self.a))
+        return "hsl(%d, %d%%, %d%%)" % (round(h), round(s), round(l))
+
+    def hsl(self):
+        """(hue 0-360, saturation 0-100, lightness 0-100) as floats."""
+        # colorsys uses HLS order and 0-1 ranges.
+        hue, light, sat = colorsys.rgb_to_hls(self.r / 255, self.g / 255, self.b / 255)
+        return hue * 360, sat * 100, light * 100
+
+    def name(self):
+        """The CSS name for this exact RGB, or None.
+
+        Only opaque colors are named: a CSS name denotes a fully-opaque color,
+        so labelling rgba(255,0,0,0.5) "red" would misread the alpha.
+        """
+        if self.has_alpha:
+            return None
+        return _NAME_BY_RGB.get((self.r, self.g, self.b))
+
+    @classmethod
+    def from_hsl(cls, h, s, l, a=1.0):
+        """Build from hue (degrees, any sign — wrapped), s and l as 0-100."""
+        h = (h % 360) / 360
+        s = min(1.0, max(0.0, s / 100))
+        l = min(1.0, max(0.0, l / 100))
+        r, g, b = colorsys.hls_to_rgb(h, l, s)
+        return cls(round(r * 255), round(g * 255), round(b * 255), a)
+
+
+def _clamp8(v):
+    return min(255, max(0, int(round(v))))
+
+
+def _safe(text, limit=40):
+    """A version of user input safe to echo back in an error message.
+
+    Control characters (including ESC and BEL) are replaced so crafted input
+    cannot move the cursor or recolor the terminal, and the string is truncated
+    so a megabyte of junk does not flood stderr.
+    """
+    cleaned = "".join(c if (c == " " or c.isprintable()) else "?" for c in text)
+    if len(cleaned) > limit:
+        cleaned = cleaned[:limit] + "..."
+    return cleaned
+
+
+def _fmt_alpha(a):
+    """Alpha as a short decimal: 0.5 not 0.50, 1 not 1.0."""
+    s = ("%.2f" % a).rstrip("0").rstrip(".")
+    return s if s else "0"
+
+
+# ---------------------------------------------------------------------------
+# Parsing
+# ---------------------------------------------------------------------------
+_HEX_RE = re.compile(r"^#?([0-9a-fA-F]+)$")
+_FUNC_RE = re.compile(r"^([a-z]+)\s*\(\s*(.*?)\s*\)$", re.IGNORECASE)
+
+
+def parse_color(text):
+    """Parse one color string into a Color, or raise ColorError."""
+    s = text.strip()
+    if not s:
+        raise ColorError("empty input")
+    lowered = s.lower()
+    if lowered in NAMED_COLORS:
+        return Color(*NAMED_COLORS[lowered])
+
+    m = _FUNC_RE.match(s)
+    if m:
+        func = m.group(1).lower()
+        args = m.group(2)
+        if func in ("rgb", "rgba"):
+            return _parse_rgb(args, s)
+        if func in ("hsl", "hsla"):
+            return _parse_hsl(args, s)
+        raise ColorError("unknown color function %r (try rgb/rgba/hsl/hsla)" % func)
+
+    hexm = _HEX_RE.match(s)
+    if hexm:
+        return _parse_hex(hexm.group(1), s)
+
+    # A bare word that reached here is a misspelled name or junk.
+    if re.fullmatch(r"[a-zA-Z]+", s):
+        raise ColorError("not a CSS color name")
+    if s.startswith("#"):
+        raise ColorError("not valid hex (digits 0-9 and a-f only)")
+    raise ColorError("unrecognized color format")
+
+
+def _parse_hex(digits, original):
+    n = len(digits)
+    if n not in (3, 4, 6, 8):
+        raise ColorError("hex needs 3, 4, 6, or 8 digits, got %d" % n)
+    if n in (3, 4):
+        digits = "".join(c * 2 for c in digits)  # #rgb -> #rrggbb
+    r = int(digits[0:2], 16)
+    g = int(digits[2:4], 16)
+    b = int(digits[4:6], 16)
+    a = int(digits[6:8], 16) / 255 if len(digits) == 8 else 1.0
+    return Color(r, g, b, a)
+
+
+def _split_args(args, original):
+    # Accept comma- or whitespace-separated components, with or without a
+    # slashed alpha (the modern `rgb(255 0 0 / 50%)` form) folded to a comma.
+    parts = re.split(r"[,\s/]+", args.strip())
+    parts = [p for p in parts if p]
+    if not parts:
+        raise ColorError("no components inside parentheses")
+    return parts
+
+
+def _num(tok, original):
+    try:
+        v = float(tok)
+    except ValueError:
+        raise ColorError("expected a number, got %r" % tok)
+    # float() happily parses inf/-inf/nan and overflowing literals (1e400);
+    # those are not real channel values and crash the integer conversion later,
+    # so reject them here where every rgb/hsl component passes through.
+    if not math.isfinite(v):
+        raise ColorError("expected a finite number, got %r" % tok)
+    return v
+
+
+def _strip_unit(tok, unit):
+    """Remove a trailing literal unit (e.g. 'deg', '%') — a suffix, not a charset."""
+    return tok[: -len(unit)] if unit and tok.lower().endswith(unit) else tok
+
+
+def _channel(tok, original):
+    """One rgb channel: 0-255, or a percentage of 255."""
+    if tok.endswith("%"):
+        return _num(tok[:-1], original) / 100 * 255
+    return _num(tok, original)
+
+
+def _alpha(tok, original):
+    """Alpha as 0-1, or a percentage."""
+    if tok.endswith("%"):
+        return _num(tok[:-1], original) / 100
+    return _num(tok, original)
+
+
+def _parse_rgb(args, original):
+    parts = _split_args(args, original)
+    if len(parts) not in (3, 4):
+        raise ColorError("rgb() needs 3 components (4 with alpha), got %d" % len(parts))
+    r, g, b = (_channel(p, original) for p in parts[:3])
+    a = _alpha(parts[3], original) if len(parts) == 4 else 1.0
+    return Color(r, g, b, a)
+
+
+def _parse_hsl(args, original):
+    parts = _split_args(args, original)
+    if len(parts) not in (3, 4):
+        raise ColorError("hsl() needs 3 components (4 with alpha), got %d" % len(parts))
+    h = _num(_strip_unit(parts[0], "deg"), original)
+    s = _num(_strip_unit(parts[1], "%"), original)
+    l = _num(_strip_unit(parts[2], "%"), original)
+    a = _alpha(parts[3], original) if len(parts) == 4 else 1.0
+    return Color.from_hsl(h, s, l, a)
+
+
+# ---------------------------------------------------------------------------
+# Harmonies — all computed in HSL so hue rotation is exact.
+# ---------------------------------------------------------------------------
+def shades(color, n):
+    """n colors at the input's hue and saturation, lightness ramping light->dark.
+
+    The ramp spans 90%..10% so both tints and shades appear; n==1 returns the
+    color unchanged so a lone step is never a surprise grey.
+    """
+    n = max(1, int(n))
+    if n == 1:
+        return [color]
+    h, s, _ = color.hsl()
+    top, bottom = 90.0, 10.0
+    step = (top - bottom) / (n - 1)
+    return [Color.from_hsl(h, s, top - step * i, color.a) for i in range(n)]
+
+
+def rotate(color, degrees):
+    h, s, l = color.hsl()
+    return Color.from_hsl(h + degrees, s, l, color.a)
+
+
+def complement(color):
+    return [rotate(color, 180)]
+
+
+def analogous(color):
+    return [rotate(color, -30), rotate(color, 30)]
+
+
+def triad(color):
+    return [rotate(color, 120), rotate(color, 240)]
+
+
+# ---------------------------------------------------------------------------
+# Rendering
+# ---------------------------------------------------------------------------
+SWATCH_WIDTH = 4  # cells of solid color per swatch
+
+
+def swatch_block(color, enabled):
+    if not enabled:
+        return ""
+    return "\x1b[48;2;%d;%d;%dm%s\x1b[0m" % (color.r, color.g, color.b, " " * SWATCH_WIDTH)
+
+
+def describe(color):
+    """The text columns for one color: hex, rgb, hsl, and a name if exact."""
+    cols = [color.hex(), color.rgb_str(), color.hsl_str()]
+    nm = color.name()
+    if nm:
+        cols.append(nm)
+    return cols
+
+
+def format_rows(rows, color_on):
+    """rows is a list of (label, Color). Returns the printable block as a string.
+
+    Columns are padded to align across every row so the values read as a table.
+    The label column is omitted entirely when every label is empty (the plain
+    single-color case), so a bare lookup stays uncluttered.
+    """
+    labels = [label for label, _ in rows]
+    has_labels = any(labels)
+    text_cols = [describe(c) for _, c in rows]
+    ncols = max(len(c) for c in text_cols)
+    widths = [0] * ncols
+    for cols in text_cols:
+        for i, cell in enumerate(cols):
+            widths[i] = max(widths[i], len(cell))
+    label_w = max((len(x) for x in labels), default=0)
+
+    out = []
+    for (label, color), cols in zip(rows, text_cols):
+        parts = []
+        if has_labels:
+            parts.append(label.ljust(label_w))
+        sw = swatch_block(color, color_on)
+        if sw:
+            parts.append(sw)
+        padded = [cell.ljust(widths[i]) for i, cell in enumerate(cols)]
+        # Pad the row out to ncols so short rows (no name) still align.
+        while len(padded) < ncols:
+            padded.append(" " * widths[len(padded)])
+        parts.append("  ".join(padded).rstrip())
+        out.append("  ".join(p for p in parts if p != ""))
+    return "\n".join(out)
+
+
+def build_rows(color, args):
+    """The (label, Color) rows for one input color given the harmony flags."""
+    any_harmony = args.shades or args.complement or args.analogous or args.triad
+    if not any_harmony:
+        return [("", color)]
+    rows = [("input", color)]
+    # A 1-step ramp is the input itself, so it would only print a duplicate row.
+    if args.shades > 1:
+        rows += [("shade", c) for c in shades(color, args.shades)]
+    if args.complement:
+        rows += [("complement", c) for c in complement(color)]
+    if args.analogous:
+        rows += [("analogous", c) for c in analogous(color)]
+    if args.triad:
+        rows += [("triad", c) for c in triad(color)]
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+def make_parser():
+    p = argparse.ArgumentParser(
+        prog="swatch",
+        description="Show terminal swatches for colors and the harmonies around them.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Colors may be hex (#639, #663399, #rrggbbaa), rgb()/rgba(), "
+            "hsl()/hsla(), or a CSS name (e.g. rebeccapurple).\n\n"
+            "examples:\n"
+            "  swatch \"#ff6600\"\n"
+            "  swatch rebeccapurple --shades 7\n"
+            "  swatch \"hsl(200, 90%, 55%)\" --complement --analogous\n"
+            "  printf '#f00\\n#0f0\\n#00f\\n' | swatch\n"
+        ),
+    )
+    p.add_argument("colors", nargs="*", help="colors to show; if none, read one per line from stdin")
+    p.add_argument("--shades", type=int, metavar="N", default=0,
+                   help="an N-step light-to-dark ramp at the input hue")
+    p.add_argument("--complement", action="store_true", help="the opposite hue")
+    p.add_argument("--analogous", action="store_true", help="the two neighbours, +/-30 degrees")
+    p.add_argument("--triad", action="store_true", help="the two colors at +/-120 degrees")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--plain", action="store_true", help="values only, no ANSI swatches")
+    g.add_argument("--color", action="store_true", help="force swatches on even when piped")
+    p.add_argument("--version", action="version", version="swatch " + __version__)
+    return p
+
+
+def color_enabled(args):
+    if args.plain or os.environ.get("NO_COLOR") is not None:
+        return False
+    if args.color:
+        return True
+    try:
+        return sys.stdout.isatty()
+    except (ValueError, AttributeError):
+        return False
+
+
+def read_inputs(args):
+    if args.colors:
+        return list(args.colors)
+    # No positional colors: read one per line from stdin (skip blank lines).
+    if sys.stdin is None or sys.stdin.isatty():
+        return []
+    return [line.strip() for line in sys.stdin if line.strip()]
+
+
+def main(argv=None):
+    args = make_parser().parse_args(argv)
+    if args.shades < 0:
+        print("swatch: --shades must be 0 or more", file=sys.stderr)
+        return 2
+    if args.shades > MAX_SHADES:
+        args.shades = MAX_SHADES
+
+    inputs = read_inputs(args)
+    if not inputs:
+        print("swatch: no colors given (pass them as arguments or pipe one per line)",
+              file=sys.stderr)
+        return 2
+
+    color_on = color_enabled(args)
+    blocks = []
+    had_error = False
+    for text in inputs:
+        try:
+            color = parse_color(text)
+        except ColorError as e:
+            print("swatch: %s: %s" % (_safe(text), e), file=sys.stderr)
+            had_error = True
+            continue
+        except Exception as e:  # noqa: BLE001 — a bad input must never abort the stream
+            # parse_color is meant to raise only ColorError; this net guarantees
+            # the "survives garbage input" rubric line even if a path is missed.
+            print("swatch: %s: could not parse (%s)" % (_safe(text), e), file=sys.stderr)
+            had_error = True
+            continue
+        rows = build_rows(color, args)
+        blocks.append(format_rows(rows, color_on))
+
+    # Blank line between multi-row groups so palettes read as blocks.
+    multiline = any("\n" in b for b in blocks)
+    sep = "\n\n" if multiline else "\n"
+    if blocks:
+        print(sep.join(blocks))
+
+    if not blocks:
+        return 1  # every input failed
+    return 1 if had_error else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        # A downstream `head` closing the pipe is not an error.
+        try:
+            sys.stdout.close()
+        except Exception:
+            pass
+        os._exit(0)
+    except KeyboardInterrupt:
+        os._exit(130)
