@@ -1,0 +1,5 @@
+{
+  "description": "Pipe it a color — hex, rgb(), hsl(), or a CSS name — and it prints a truecolor terminal swatch next to the value in every format, plus the harmonies (shades, complement, analogous, triad) around it. Python 3, stdlib only.",
+  "topics": ["cli", "terminal", "color", "ansi", "truecolor", "hex", "rgb", "hsl", "css-colors", "color-palette", "color-harmony", "swatch", "stdin", "dev-tool", "python", "stdlib-only", "zero-dependency"],
+  "pages": false
+}
