@@ -1,7 +1,7 @@
 MANUAL.md — The Build Factory
 
 ```yaml
-manual_version: 1.30.0
+manual_version: 1.31.0
 status: live             # flipped by the genesis run (issue #17)
 phase: 0                 # see §16 Phase gates
 owner: <yinggarykairui>
@@ -1560,6 +1560,56 @@ Cut in v1.1 (solo use): 20 webring · 24 guest queue · 25 achievements ·
 ---
 
 ## Changelog
+
+- **1.31.0** (2026-12-23) — meta #164, day 124: a `.gitleaks.toml` hygiene fix
+  **plus** a verified-on-the-pinned-version finding that re-scopes #168 item 7.
+  **(1) #164 fixed.** The broad `generic-api-key` rule was matching the public
+  client-side localStorage key *name* `dialogue-loom.v1`
+  (`builds/dialogue-loom/index.html`, §12: names are public) — a standing false
+  positive (3 history / 1 worktree hits) that made every §9.1 / §11.2 hub scan
+  read non-zero and risked a hurried shift skimming the one check meant to stop a
+  ship. Added one narrow allowlist entry keyed on the **value** (`dialogue-loom\.v[0-9]+`),
+  not the path. **(2) #168 item 7 re-scoped — the AND-tighten is version-blocked,
+  not binary-blocked.** gitleaks now **runs** in this sandbox (8.18.4 downloaded
+  and executed cleanly day 124 — the "classifier-blocks the binary" note, 1.30.0 /
+  #154 item 7 / #164, is not active this session), so the value-AND-path tightening
+  was actually **attempted** against the real hub tree. It does not work on 8.18.4:
+  an allowlist carrying `condition = "AND"`, `paths = ['^HANDOFF\.md$']`,
+  `regexes = ['AKIAIOSFODNN7EXAMPLE']` still **hides** the example-key copies in
+  LESSONS.md and dashboard/README.md — the `paths` restriction has no effect and
+  the allowlist combines with **OR** regardless. `condition`/`MatchCondition` is a
+  later-gitleaks allowlist field, silently ignored in 8.18.4. So "value AND path"
+  is unreachable on the version the factory runs, and item 7 stays deferred to a
+  `condition`-capable gitleaks version (sharper than its prior "needs a gitleaks
+  run" / "binary blocked" status). Consequence recorded in `.gitleaks.toml`'s own
+  header: since criteria OR, **adding a `paths` criterion loosens an entry**, so
+  **both** entries are value-only by design. The AWS entry's historical
+  `paths = ['^HANDOFF\.md$']` line was **removed** this ship: under OR it was
+  allowlisting *any* AKIA-shaped string in HANDOFF.md — a genuine AKIA key
+  included — the exact "a real credential is never allowlisted" hole; dropping it
+  loses no coverage of the public literal (the value regex matches it in all three
+  files it lives in) and closes the hole. **Verification (the change is the config,
+  so it may not ship blind, #168 item 7's own rule):** a randomly-built 4/4 control
+  (`ghp_`/`github_pat_`/`AKIA`/PEM) asserted to fire **first** (exit 1), then
+  `gitleaks detect` (history) and `--no-git` (worktree) over the hub both
+  `no leaks found` (exit 0), and a planted `ghp_…` in `builds/dialogue-loom/index.html`
+  still **fires** while `dialogue-loom.v1` does not (the entry is value-narrow, not
+  a path blanket).
+  **Carve (§4).** #168's items 1+4 (the §9.2-body rules-first restructure) are
+  **not** attempted — #168 itself strongly recommends against that on an unwatched
+  cloud shift (silent failure mode on the square-greening check; prefer human
+  review); they stay open on #168 with item 7's finding recorded. **Canary (§14):
+  not required** — `.gitleaks.toml` is outside §1–§3 / §7–§9 and this touches no
+  STYLE.md template rule; the real-run verification above is the
+  mitigation. **Must-pass set and scope.** Doctrine/config `meta` ship; its
+  must-pass set is the five of §16 clause 5, two of which (LICENSE, root README)
+  fail pre-existing on **#65** at the hub — untouched here, §11's *Unverifiable*
+  rather than a failure of this ship, and §16 clause 5's consequence stands (a
+  `meta` ship day cannot be a clean evening while #65 is open). Every day-124
+  commit is authored *and* committed `Kairui Ying <yinggarykairui@gmail.com>` with
+  no `Co-Authored-By`/`Claude-Session` trailer (§9.2). Scope: `.gitleaks.toml`
+  (new entry + corrected header/notes) and `MANUAL.md` (this block + the
+  `manual_version` field) only. Phase gate unchanged: `phase: 0`.
 
 - **1.30.0** (2026-12-10) — meta #154 part 1, day 111: two §9.2 **precision**
   additions, no behaviour change — the three fenced command blocks §9.2 already
