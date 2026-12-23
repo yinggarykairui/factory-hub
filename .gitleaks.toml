@@ -6,17 +6,64 @@
 # the hub's scan honestly green, and it is allowed to hold exactly one kind of
 # entry — a *specific, published, non-functional literal* that the factory has
 # written down on purpose. The *intent* is to match such a literal by its exact
-# value and its exact path — but note (day 090, #131 item 5) that gitleaks
-# combines an allowlist's criteria with OR when no `condition` is set, so the
-# single entry below is in fact looser than that intent. See its own note.
+# value and its exact path.
+#
+# But that intent is NOT achievable on the gitleaks version the factory runs.
+# Verified day 124 (2026-12-23, #164) against gitleaks **8.18.4** over the real
+# hub tree: an allowlist carrying `condition = "AND"`, `paths = ['^HANDOFF\.md$']`
+# and `regexes = ['AKIAIOSFODNN7EXAMPLE']` still **hides** the example-key copies
+# in LESSONS.md and dashboard/README.md — i.e. the `paths` restriction has no
+# effect and the allowlist combines its criteria with **OR** regardless of the
+# `condition` field. `condition`/`MatchCondition` is a later-gitleaks allowlist
+# field, absent (silently ignored) in 8.18.4. So "value AND path" is unreachable
+# here, and the value-AND-path tightening (#168 item 7, née #131/5 / #154/7)
+# stays deferred to a shift running a gitleaks version that honours `condition`
+# — NOT merely to a gitleaks-capable session (the binary runs fine; the version
+# is the wall). Earlier notes blaming the "classifier-blocked binary" are
+# superseded: day 124's shift downloaded and ran 8.18.4 cleanly.
+#
+# Consequence for every entry below: since criteria combine with OR, **adding a
+# `paths` criterion LOOSENS an entry** (it would allowlist anything in that file,
+# a real credential included), it does not tighten it. So **both entries are
+# value-only** — pinned by their exact value/regex (narrow, published literals
+# that no real credential can equal), with the file + why-it-is-public recorded in
+# the comment, never encoded as a `paths` blanket. Day 124 (#164) dropped the AWS
+# entry's historical `paths = ['^HANDOFF\.md$']` line for exactly this reason: under
+# OR it was allowlisting *any* AKIA-shaped string in HANDOFF.md — a genuine AKIA
+# key included — which is the "a real credential is never allowlisted" violation
+# below. Removing it loses no coverage of the legitimate literal (the value regex
+# matches it in all three files) and closes that hole.
 #
 # Rules for editing this file:
 #   - Never allowlist by rule ID alone, and never by directory.
 #   - Every entry names the literal, the file, and why it is public.
 #   - A real credential is never allowlisted. It is scrubbed (§9.1).
+#   - Verify every edit with a real `gitleaks detect` (history) and
+#     `gitleaks detect --no-git` (worktree), each returning `no leaks found`
+#     (exit 0), AFTER a randomly-built high-entropy control is asserted to fire.
 
 [extend]
 useDefault = true
+
+# -- Entry: dialogue-loom localStorage key NAME (day 124, #164) ----------------
+# gitleaks' broad `generic-api-key` rule matches the public client-side
+# localStorage key *string* `dialogue-loom.v1` in builds/dialogue-loom/index.html
+# (the `const LS_KEY = "dialogue-loom.v1";` line, entropy ~3.58). It is a storage
+# key *name*, not a secret (§12: names are public), so §9.1's "scrub, rewrite
+# history" does not apply and §15 forbids rewriting published history for a
+# non-secret. Before this entry every §9.1 / §11.2 hub scan reported it as a
+# non-zero finding (3 history / 1 worktree), noise a hurried shift could misread.
+#
+# Allowlisted by its exact value via a narrow regex — `dialogue-loom\.v[0-9]+`,
+# covering the `.v1` string and any future schema bump of the same key. It is
+# NOT path-restricted: under 8.18.4's OR semantics (see header) a `paths` line
+# would allowlist anything in index.html, so value-only is the *tighter* choice
+# — a real secret in that file still fires (verified day 124: a planted `ghp_…`
+# token in index.html trips while `dialogue-loom.v1` does not).
+# The regex is specific enough that no real credential can equal it.
+[allowlist]
+description = "dialogue-loom public localStorage key NAME (not a secret, §12) in builds/dialogue-loom/index.html"
+regexes = ['''dialogue-loom\.v[0-9]+''']
 
 [[rules]]
 id = "aws-access-token"
@@ -39,20 +86,20 @@ keywords = ["akia", "asia", "abia", "acca", "a3t"]
   # do not rely on a scanner's silence being stable across versions, which is
   # the original lesson holding even harder than it was written.
   #
-  # Matching semantics, stated truthfully (day 090, #131 item 5): the entry
-  # below has no `condition`, so gitleaks combines `paths` and `regexes` with
-  # **OR** — a finding is allowlisted if it is in HANDOFF.md OR its text is the
-  # literal, not (as the top comment's "value AND path" intent would read) only
-  # the literal *in* HANDOFF.md. That matters because the literal actually lives
-  # in three tracked files — HANDOFF.md, LESSONS.md and dashboard/README.md —
-  # while `paths` names only HANDOFF.md, so the literal's coverage in the other
-  # two currently rides the value/regex branch (plus gitleaks 8.28.0's own
-  # default allowlist of AWS example keys, LESSONS.md:115). Tightening to
-  # `condition = "AND"` with all three paths enumerated is a *behaviour change*
-  # that needs a real gitleaks run to confirm the whole-tree scan stays green —
-  # which this cloud sandbox cannot execute (the binary is classifier-blocked) —
-  # so it is deferred to #154. Nothing in the rule block below is changed here.
+  # Matching semantics, stated truthfully (day 090, #131 item 5; re-confirmed
+  # empirically day 124, #164): gitleaks has no working `condition` on 8.18.4, so
+  # it combines an allowlist's `paths` and `regexes` with **OR**. This entry is
+  # therefore **value-only** (regexes, no paths): a finding is allowlisted only if
+  # its text is the literal `AKIAIOSFODNN7EXAMPLE`, never merely because of where
+  # it sits. The literal lives in three tracked files — HANDOFF.md, LESSONS.md and
+  # dashboard/README.md (confirmed day 124: 8 worktree matches across those three,
+  # none elsewhere; .gitleaks.toml is auto-excluded by gitleaks' default
+  # allowlist) — and the value regex covers all three. Day 124 (#164) removed the
+  # former `paths = ['^HANDOFF\.md$']` line: under OR it allowlisted *any*
+  # AKIA-shaped string in HANDOFF.md, a genuine AKIA key included — the exact
+  # "a real credential is never allowlisted" hole. Dropping it loses no coverage
+  # of the public literal and closes the hole. A true value-AND-path pair is
+  # #168 item 7 and needs a `condition`-capable gitleaks version (see header).
   [rules.allowlist]
   description = "AWS's published documentation example key, quoted in the HANDOFF write-up of the secrets negative control"
-  paths = ['''^HANDOFF\.md$''']
   regexes = ['''AKIAIOSFODNN7EXAMPLE''']
