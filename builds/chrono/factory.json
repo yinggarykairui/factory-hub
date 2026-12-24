@@ -1,0 +1,5 @@
+{
+  "description": "Give it any single instant — now, a unix timestamp, or an ISO 8601 string — and it prints that moment in every representation: unix seconds/millis, ISO 8601 in UTC and your zone, RFC 2822, weekday, and a plain-English relative phrase. Python 3, stdlib only.",
+  "topics": ["cli", "terminal", "time", "timestamp", "unix-time", "epoch", "epoch-converter", "iso8601", "datetime", "timezone", "rfc2822", "dev-tool", "stdin", "python", "stdlib-only", "zero-dependency"],
+  "pages": false
+}
