@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""chrono — give it any single instant and print it in every representation.
+
+Input is exactly one time: `now` (or nothing), a unix timestamp, or an
+ISO 8601 string. Output is a small aligned table, or a JSON object
+(--json), or a single strftime line (--format). Standard library only.
+"""
+import argparse
+import json
+import re
+import sys
+from datetime import datetime, timezone, timedelta
+
+try:
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    _HAVE_ZONEINFO = True
+except Exception:  # pragma: no cover - zoneinfo ships with CPython 3.9+
+    ZoneInfo = None
+    ZoneInfoNotFoundError = Exception
+    _HAVE_ZONEINFO = False
+
+__version__ = "1.0.0"
+
+# Unix time can represent instants far outside what datetime can hold
+# (datetime tops out at year 9999). These bound the accepted epoch range so
+# an absurd number is a clean usage error, not an OverflowError traceback.
+_MIN_EPOCH_S = -62135596800.0   # 0001-01-01T00:00:00Z
+_MAX_EPOCH_S = 253402300799.0   # 9999-12-31T23:59:59Z
+
+_UNIT_PER_SECOND = {"s": 1.0, "ms": 1e3, "us": 1e6, "ns": 1e9}
+
+
+class ChronoError(Exception):
+    """A problem with user input. Printed to stderr; exit code 2."""
+
+
+# --------------------------------------------------------------------------
+# Parsing the one instant
+# --------------------------------------------------------------------------
+
+def _looks_numeric(text):
+    """True if text is a plain integer/float timestamp (optionally signed).
+
+    Deliberately narrow: it must be a bare number, so an ISO string like
+    `2026-01-02` (which contains digits and dashes) is never mistaken for one.
+    """
+    return bool(re.fullmatch(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?", text.strip()))
+
+
+def _auto_unit(text):
+    """Guess the unit of a numeric timestamp from its integer-part digit count.
+
+    10 digits ~ seconds (2001-2286), 13 ~ ms, 16 ~ us, 19 ~ ns. Anything
+    with 12 or fewer integer digits is read as seconds; this keeps small and
+    historical values (0, 1, negatives) in seconds, which is the common case.
+    """
+    digits = len(re.sub(r"\D", "", text.split(".")[0].lstrip("+-")))
+    if digits >= 19:
+        return "ns"
+    if digits >= 16:
+        return "us"
+    if digits >= 13:
+        return "ms"
+    return "s"
+
+
+def parse_timestamp(text, unit=None):
+    """Parse a numeric timestamp into UTC-aware datetime. unit=None auto-detects."""
+    text = text.strip()
+    if not _looks_numeric(text):
+        raise ChronoError("not a number: %r" % text)
+    if unit is None:
+        unit = _auto_unit(text)
+    try:
+        value = float(text)
+    except ValueError:
+        raise ChronoError("not a number: %r" % text)
+    if value != value or value in (float("inf"), float("-inf")):
+        raise ChronoError("timestamp is not a finite number: %r" % text)
+    seconds = value / _UNIT_PER_SECOND[unit]
+    if not (_MIN_EPOCH_S <= seconds <= _MAX_EPOCH_S):
+        raise ChronoError(
+            "timestamp %s %s is outside the representable range "
+            "(years 1-9999); check the --unit" % (text, unit)
+        )
+    try:
+        return datetime.fromtimestamp(seconds, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError) as exc:
+        raise ChronoError("cannot read timestamp %r: %s" % (text, exc))
+
+
+def parse_iso(text):
+    """Parse an ISO 8601 string into an aware datetime (UTC if no offset)."""
+    raw = text.strip()
+    candidate = raw
+    # datetime.fromisoformat accepts 'Z' only from 3.11; normalise it so the
+    # behaviour is the same on any supported Python.
+    if candidate.endswith(("Z", "z")):
+        candidate = candidate[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(candidate)
+    except ValueError:
+        raise ChronoError("not an ISO 8601 date/time: %r" % raw)
+    if dt.tzinfo is None:
+        # A naive ISO string (no offset) is read as UTC, stated plainly in
+        # --help, so the output is reproducible regardless of the host zone.
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def parse_instant(text, unit=None):
+    """Resolve the single input into a UTC-aware datetime."""
+    if text is None or text.strip().lower() == "now":
+        if unit is not None:
+            raise ChronoError("--unit applies to a numeric timestamp, not `now`")
+        return datetime.now(tz=timezone.utc)
+    if text.strip().lower().lstrip("+-") in ("nan", "inf", "infinity"):
+        # These read as numbers to a user but are not finite instants; give the
+        # number-shaped error rather than the misleading "not an ISO 8601" one.
+        raise ChronoError("timestamp is not a finite number: %r" % text.strip())
+    if _looks_numeric(text):
+        return parse_timestamp(text, unit=unit)
+    if unit is not None:
+        raise ChronoError("--unit applies to a numeric timestamp, not %r" % text.strip())
+    return parse_iso(text)
+
+
+# --------------------------------------------------------------------------
+# Output zone
+# --------------------------------------------------------------------------
+
+def resolve_zone(name):
+    """Return a tzinfo for an IANA name, or raise ChronoError. None = local."""
+    if name is None:
+        return None  # local zone
+    if name.upper() == "UTC":
+        return timezone.utc
+    if not _HAVE_ZONEINFO:
+        raise ChronoError("named time zones need Python's zoneinfo, which is unavailable here")
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        raise ChronoError("unknown time zone: %r (use an IANA name like America/New_York)" % name)
+
+
+def _local_zone_label(dt_local):
+    """A readable label for the local output zone."""
+    tzname = dt_local.tzname() or ""
+    off = dt_local.utcoffset()
+    return ("local %s" % tzname).strip() if tzname else ("local %s" % _fmt_offset(off))
+
+
+def _fmt_offset(delta):
+    if delta is None:
+        return ""
+    total = int(delta.total_seconds())
+    sign = "+" if total >= 0 else "-"
+    total = abs(total)
+    return "%s%02d:%02d" % (sign, total // 3600, (total % 3600) // 60)
+
+
+# --------------------------------------------------------------------------
+# Relative phrase
+# --------------------------------------------------------------------------
+
+_RELATIVE_STEPS = (
+    ("year", 365 * 24 * 3600),
+    ("month", 30 * 24 * 3600),
+    ("day", 24 * 3600),
+    ("hour", 3600),
+    ("minute", 60),
+    ("second", 1),
+)
+
+
+def relative_phrase(dt, now=None):
+    """Plain-English distance from now: '3 days ago', 'in 4 hours', 'just now'."""
+    now = now or datetime.now(tz=timezone.utc)
+    seconds = (dt - now).total_seconds()
+    future = seconds > 0
+    seconds = abs(seconds)
+    if seconds < 1:
+        return "just now"
+    for name, size in _RELATIVE_STEPS:
+        if seconds >= size:
+            count = int(seconds // size)
+            unit = name if count == 1 else name + "s"
+            return ("in %d %s" % (count, unit)) if future else ("%d %s ago" % (count, unit))
+    return "just now"
+
+
+# --------------------------------------------------------------------------
+# Representations
+# --------------------------------------------------------------------------
+
+def representations(dt_utc, zone, now=None):
+    """Build the ordered (label, value) rows for one instant.
+
+    dt_utc is UTC-aware; zone is the output tzinfo (None = local).
+    """
+    epoch = dt_utc.timestamp()
+    dt_out = dt_utc.astimezone(zone) if zone is not None else dt_utc.astimezone()
+    if zone is None:
+        out_label = _local_zone_label(dt_out)
+    elif zone is timezone.utc:
+        out_label = "ISO 8601 (UTC)"
+    else:
+        out_label = "ISO 8601 (%s)" % getattr(zone, "key", str(zone))
+
+    # The table shows whole-second ISO for readability (the common `now` case
+    # otherwise prints microseconds twice); the millis row keeps sub-second
+    # precision, and --json / --format keep full precision.
+    rows = [
+        ("unix seconds", "%d" % round(epoch)),
+        ("unix millis", "%d" % round(epoch * 1000)),
+        ("ISO 8601 (UTC)", dt_utc.replace(microsecond=0).isoformat()),
+    ]
+    # Add a separate local/zone line unless it would just duplicate the UTC one.
+    # A named zone is always shown (its name is informative even at +00:00), but
+    # the *local* zone is suppressed when the host is itself on UTC — otherwise
+    # the default invocation on a UTC machine (servers, containers, CI) prints
+    # two identical lines.
+    local_is_utc = zone is None and dt_out.utcoffset() == timedelta(0)
+    if zone is not timezone.utc and not local_is_utc:
+        label = out_label if out_label.startswith("ISO") else ("ISO 8601 (%s)" % out_label)
+        rows.append((label, dt_out.replace(microsecond=0).isoformat()))
+    rows += [
+        ("RFC 2822", _rfc2822(dt_out)),
+        ("day of week", dt_out.strftime("%A")),
+        ("relative", relative_phrase(dt_utc, now=now)),
+    ]
+    return rows
+
+
+def _rfc2822(dt):
+    """RFC 2822 date, e.g. 'Thu, 24 Dec 2026 12:00:00 +0000' (locale-free)."""
+    days = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+              "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    off = _fmt_offset(dt.utcoffset()).replace(":", "") or "+0000"
+    return "%s, %02d %s %04d %02d:%02d:%02d %s" % (
+        days[dt.weekday()], dt.day, months[dt.month - 1], dt.year,
+        dt.hour, dt.minute, dt.second, off,
+    )
+
+
+def to_json_obj(dt_utc, zone, now=None):
+    epoch = dt_utc.timestamp()
+    dt_out = dt_utc.astimezone(zone) if zone is not None else dt_utc.astimezone()
+    return {
+        "unix_seconds": round(epoch),
+        "unix_millis": round(epoch * 1000),
+        "iso_utc": dt_utc.isoformat(),
+        "iso_local": dt_out.isoformat(),
+        "rfc2822": _rfc2822(dt_out),
+        "day_of_week": dt_out.strftime("%A"),
+        "relative": relative_phrase(dt_utc, now=now),
+    }
+
+
+# --------------------------------------------------------------------------
+# Rendering
+# --------------------------------------------------------------------------
+
+def render_table(rows):
+    width = max(len(label) for label, _ in rows)
+    return "\n".join("%s  %s" % (label.rjust(width), value) for label, value in rows)
+
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        prog="chrono",
+        description="Give it any single instant and print it in every representation.",
+        epilog="With no argument (or `now`) it uses the current moment. A bare number is "
+               "a unix timestamp; anything else is read as ISO 8601 (a naive string is UTC).",
+    )
+    p.add_argument("instant", nargs="?", default=None,
+                   help="now | a unix timestamp | an ISO 8601 string (default: now)")
+    p.add_argument("--unit", choices=("s", "ms", "us", "ns"), default=None,
+                   help="unit of a numeric timestamp (default: auto-detect by digit count)")
+    p.add_argument("--tz", metavar="ZONE", default=None,
+                   help="output time zone, an IANA name like America/New_York (default: local)")
+    p.add_argument("--utc", action="store_true",
+                   help="output in UTC (shortcut for --tz UTC)")
+    p.add_argument("--json", action="store_true",
+                   help="print one JSON object instead of the table")
+    p.add_argument("--format", metavar="STRFTIME", default=None,
+                   help="print only this strftime-formatted line (uses the output zone)")
+    p.add_argument("--version", action="version", version="chrono " + __version__)
+    return p
+
+
+def run(argv):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.utc and args.tz:
+        raise ChronoError("--utc and --tz are mutually exclusive")
+    zone_name = "UTC" if args.utc else args.tz
+
+    dt_utc = parse_instant(args.instant, unit=args.unit)
+    zone = resolve_zone(zone_name)
+
+    if args.format is not None:
+        dt_out = dt_utc.astimezone(zone) if zone is not None else dt_utc.astimezone()
+        try:
+            return dt_out.strftime(args.format)
+        except ValueError as exc:
+            raise ChronoError("bad --format string: %s" % exc)
+
+    if args.json:
+        return json.dumps(to_json_obj(dt_utc, zone), indent=2)
+
+    return render_table(representations(dt_utc, zone))
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    try:
+        out = run(argv)
+    except ChronoError as exc:
+        print("chrono: %s" % exc, file=sys.stderr)
+        return 2
+    print(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
