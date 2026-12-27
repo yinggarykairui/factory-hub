@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+"""codec — a terminal encoder/decoder.
+
+Text in, any common encoding out, and back again. Eight codecs
+(base64, base64url, base32, hex, url, html, rot13, bin), each with an
+encode and a decode direction, plus a --detect mode that guesses which
+encoding a mystery string is. Reads from an argument or from stdin.
+Standard library only, no network.
+"""
+import argparse
+import base64
+import binascii
+import codecs as _codecs
+import html
+import re
+import sys
+import urllib.parse
+
+__version__ = "1.0.0"
+
+
+class CodecError(Exception):
+    """A decode failed because the input is malformed for the chosen codec.
+
+    Raised deliberately so the CLI can report a one-line reason and exit 1,
+    rather than letting a stdlib traceback reach the user.
+    """
+
+
+# --- helpers for the base64 family ---------------------------------------
+#
+# The stdlib decoders are lenient: urlsafe_b64decode has no `validate`, and
+# both families silently accept the other alphabet's characters in places.
+# We validate the alphabet ourselves first so that feeding base64url text to
+# the base64 decoder (or vice versa) is a clean "wrong codec" error — which
+# is also what makes --detect able to tell the two apart.
+
+def _strip_ws(s):
+    return re.sub(r"\s+", "", s)
+
+
+def _b64_decode(s, urlsafe):
+    s = _strip_ws(s)
+    core = s.rstrip("=")
+    allowed = r"A-Za-z0-9_-" if urlsafe else r"A-Za-z0-9+/"
+    if core and not re.fullmatch("[" + allowed + "]*", core):
+        kind = "base64url" if urlsafe else "base64"
+        raise CodecError("not valid %s: unexpected character" % kind)
+    # Re-pad to a multiple of four; standard base64url often omits padding.
+    pad = (-len(core)) % 4
+    if pad == 3:
+        raise CodecError("not valid base64: truncated (length %% 4 == 1)")
+    data = core + "=" * pad
+    try:
+        if urlsafe:
+            return base64.urlsafe_b64decode(data)
+        return base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise CodecError("not valid base64: %s" % exc)
+
+
+def _b32_decode(s):
+    s = _strip_ws(s).upper()
+    pad = (-len(s.rstrip("="))) % 8
+    s = s.rstrip("=") + "=" * pad
+    try:
+        return base64.b32decode(s, casefold=True)
+    except (binascii.Error, ValueError) as exc:
+        raise CodecError("not valid base32: %s" % exc)
+
+
+def _hex_decode(s):
+    s = _strip_ws(s)
+    try:
+        return bytes.fromhex(s)
+    except ValueError as exc:
+        raise CodecError("not valid hex: %s" % exc)
+
+
+def _url_decode(s):
+    # unquote_to_bytes is lenient (a bare % is passed through). We want a
+    # malformed escape to be an error, so validate every % first.
+    for m in re.finditer("%(.{0,2})", s):
+        tail = m.group(1)
+        if len(tail) < 2 or not re.fullmatch("[0-9A-Fa-f]{2}", tail):
+            raise CodecError("not valid url-encoding: % not followed by two hex digits")
+    return urllib.parse.unquote_to_bytes(s)
+
+
+def _bin_decode(s):
+    tokens = s.split()
+    if not tokens:
+        return b""
+    # A single unspaced run of bits is accepted when its length is a multiple
+    # of eight; otherwise every whitespace-separated token is one byte.
+    if len(tokens) == 1 and len(tokens[0]) > 8:
+        run = tokens[0]
+        if len(run) % 8 != 0:
+            raise CodecError("not valid bin: bit run length is not a multiple of 8")
+        tokens = [run[i:i + 8] for i in range(0, len(run), 8)]
+    out = bytearray()
+    for tok in tokens:
+        if not re.fullmatch("[01]{1,8}", tok):
+            raise CodecError("not valid bin: %r is not an 8-bit (or shorter) group of 0/1" % tok)
+        out.append(int(tok, 2))
+    return bytes(out)
+
+
+def _as_text(data):
+    """Interpret bytes as UTF-8 text for the character-oriented codecs."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise CodecError("input is not valid UTF-8 text for this codec")
+
+
+# --- the codec table -------------------------------------------------------
+#
+# Each codec is (encode, decode, blurb). encode takes bytes and returns a str;
+# decode takes a str and returns bytes. `structured` codecs reject input that
+# is not in their alphabet (base64, base64url, base32, hex, bin) — those are
+# the ones --detect can be confident about. url/html/rot13 transform any text,
+# so a "successful" decode there means little on its own.
+
+CODECS = {
+    "base64": {
+        "aliases": ["b64"], "structured": True,
+        "encode": lambda d: base64.b64encode(d).decode("ascii"),
+        "decode": lambda s: _b64_decode(s, urlsafe=False),
+        "blurb": "RFC 4648 base64 (A–Z a–z 0–9 + /)",
+    },
+    "base64url": {
+        "aliases": ["b64url"], "structured": True,
+        "encode": lambda d: base64.urlsafe_b64encode(d).decode("ascii").rstrip("="),
+        "decode": lambda s: _b64_decode(s, urlsafe=True),
+        "blurb": "URL-safe base64 (- and _ for + and /), padding optional",
+    },
+    "base32": {
+        "aliases": ["b32"], "structured": True,
+        "encode": lambda d: base64.b32encode(d).decode("ascii"),
+        "decode": _b32_decode,
+        "blurb": "RFC 4648 base32 (A–Z 2–7)",
+    },
+    "hex": {
+        "aliases": ["base16"], "structured": True,
+        "encode": lambda d: d.hex(),
+        "decode": _hex_decode,
+        "blurb": "lowercase hex (base16); whitespace ignored on decode",
+    },
+    "url": {
+        "aliases": ["percent"], "structured": False,
+        "encode": lambda d: urllib.parse.quote_from_bytes(d, safe=""),
+        "decode": _url_decode,
+        "blurb": "URL percent-encoding (every reserved byte escaped)",
+    },
+    "html": {
+        "aliases": ["entities"], "structured": False,
+        "encode": lambda d: html.escape(_as_text(d), quote=True),
+        "decode": lambda s: html.unescape(s).encode("utf-8"),
+        "blurb": "HTML entities (&lt; &amp; &#x27; …), named and numeric",
+    },
+    "rot13": {
+        "aliases": [], "structured": False,
+        "encode": lambda d: _codecs.encode(_as_text(d), "rot_13"),
+        "decode": lambda s: _codecs.encode(s, "rot_13").encode("utf-8"),
+        "blurb": "ROT13 letter rotation (its own inverse)",
+    },
+    "bin": {
+        "aliases": ["binary"], "structured": True,
+        "encode": lambda d: " ".join(format(b, "08b") for b in d),
+        "decode": _bin_decode,
+        "blurb": "space-separated 8-bit binary groups",
+    },
+}
+
+# name or alias -> canonical name
+_ALIAS = {}
+for _name, _spec in CODECS.items():
+    _ALIAS[_name] = _name
+    for _a in _spec["aliases"]:
+        _ALIAS[_a] = _name
+
+
+def resolve(name):
+    return _ALIAS.get(name.lower())
+
+
+# --- detect ----------------------------------------------------------------
+
+def _printable_ratio(data):
+    if not data:
+        return 0.0
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return 0.0
+    good = sum(1 for ch in text if ch == "\n" or ch == "\t" or ch.isprintable())
+    return good / len(text)
+
+
+def detect(s):
+    """Try every codec's decode on `s`; return a ranked list of results.
+
+    Each entry is (name, ok, structured, ratio, preview). Structured codecs
+    that decode to printable text rank first — those are the real signal.
+    """
+    results = []
+    for name, spec in CODECS.items():
+        try:
+            data = spec["decode"](s)
+            ratio = _printable_ratio(data)
+            try:
+                preview = data.decode("utf-8")
+            except UnicodeDecodeError:
+                preview = repr(data)
+            results.append((name, True, spec["structured"], ratio, preview))
+        except CodecError:
+            results.append((name, False, spec["structured"], 0.0, ""))
+    # Rank: succeeded-and-printable structured codecs first, by ratio.
+    results.sort(key=lambda r: (r[1] and r[3] >= 0.9, r[2], r[3]), reverse=True)
+    return results
+
+
+# --- CLI -------------------------------------------------------------------
+
+def _read_input(positional, want_binary):
+    """Return the input as bytes (encode) or str (decode).
+
+    positional is the argument value or None; when None we read stdin, but
+    only if it is piped — a bare `codec b64` at a TTY is a usage error, not a
+    hang waiting for input that never comes.
+    """
+    if positional is not None:
+        if want_binary:
+            return positional.encode("utf-8")
+        return positional
+    if sys.stdin.isatty():
+        return None  # signal: no input available
+    raw = sys.stdin.buffer.read()
+    if want_binary:
+        return raw  # byte-faithful: no newline stripping on encode
+    # Decoding: the encoded form is whitespace-insensitive, so strip the
+    # trailing newline a shell or `echo` adds.
+    return raw.decode("utf-8", errors="replace").strip()
+
+
+def _emit_text(s, newline):
+    sys.stdout.write(s)
+    if newline:
+        sys.stdout.write("\n")
+
+
+def _emit_bytes(data, newline):
+    sys.stdout.buffer.write(data)
+    if newline:
+        sys.stdout.buffer.write(b"\n")
+    sys.stdout.buffer.flush()
+
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        prog="codec",
+        description="Encode or decode text across common encodings, and back again.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "codecs:\n"
+            + "\n".join(
+                "  %-9s %s%s"
+                % (n, s["blurb"],
+                   (" [" + ", ".join(s["aliases"]) + "]") if s["aliases"] else "")
+                for n, s in CODECS.items()
+            )
+            + "\n\nexamples:\n"
+            "  codec base64 'hello'            # -> aGVsbG8=\n"
+            "  codec -d base64 aGVsbG8=        # -> hello\n"
+            "  codec hex 'hi'                  # -> 6869\n"
+            "  printf 'a b&c' | codec url      # -> a%20b%26c\n"
+            "  codec --detect aGVsbG8=         # guess the encoding\n"
+            "  codec --list                    # list the codecs"
+        ),
+    )
+    p.add_argument("name", nargs="?",
+                   help="codec name (or, with --detect, the string to analyze)")
+    p.add_argument("text", nargs="?",
+                   help="the text to encode/decode; read from stdin if omitted")
+    p.add_argument("-d", "--decode", action="store_true",
+                   help="decode instead of encode")
+    p.add_argument("--detect", action="store_true",
+                   help="guess which codec the input string is")
+    p.add_argument("--list", action="store_true",
+                   help="list the available codecs and exit")
+    p.add_argument("-n", "--no-newline", action="store_true",
+                   help="do not print a trailing newline")
+    p.add_argument("-V", "--version", action="version",
+                   version="codec %s" % __version__)
+    return p
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    newline = not args.no_newline
+
+    if args.list:
+        for name, spec in CODECS.items():
+            extra = (" (aliases: %s)" % ", ".join(spec["aliases"])) if spec["aliases"] else ""
+            print("%-10s %s%s" % (name, spec["blurb"], extra))
+        return 0
+
+    if args.detect:
+        s = _read_input(args.name, want_binary=False)
+        if s is None:
+            parser.error("--detect needs a string (as an argument or on stdin)")
+        results = detect(s)
+        # A confident guess is a *structured* codec (base64/base32/hex/bin) that
+        # decodes to printable text — exactly the rows marked "*". url/html/rot13
+        # transform any input, so a "success" there is not a detection; the exit
+        # code and the summary track the starred hits alone, so exit 0 means "a
+        # likely encoding was found" and agrees with what "*" shows on screen.
+        starred = [r for r in results if r[1] and r[2] and r[3] >= 0.9]
+        print("input: %s" % (s if len(s) <= 60 else s[:57] + "..."))
+        for name, ok, structured, ratio, preview in results:
+            tag = "structured" if structured else "any-text"
+            if ok:
+                prev = preview if len(preview) <= 48 else preview[:45] + "..."
+                prev = prev.replace("\n", "\\n")
+                mark = "*" if (structured and ratio >= 0.9) else " "
+                print("%s %-9s [%-10s] ok   %3d%% printable  %s"
+                      % (mark, name, tag, round(ratio * 100), prev))
+            else:
+                print("  %-9s [%-10s] no" % (name, tag))
+        if not starred:
+            print("no structured codec matches (likely plain text already); "
+                  "url/html/rot13 transform any input and are not a detection",
+                  file=sys.stderr)
+        print("(* = likely. structured codecs reject non-alphabet input; "
+              "url/html/rot13 transform any text.)", file=sys.stderr)
+        return 0 if starred else 1
+
+    # Encode / decode mode.
+    if args.name is None:
+        parser.error("a codec name is required (try --list, or --help)")
+    canonical = resolve(args.name)
+    if canonical is None:
+        parser.error("unknown codec %r (try --list for the eight available)" % args.name)
+    spec = CODECS[canonical]
+
+    if args.decode:
+        s = _read_input(args.text, want_binary=False)
+        if s is None:
+            parser.error("no input: give the text as an argument or pipe it on stdin")
+        try:
+            data = spec["decode"](s)
+        except CodecError as exc:
+            print("codec: %s" % exc, file=sys.stderr)
+            return 1
+        _emit_bytes(data, newline)
+        return 0
+    else:
+        data = _read_input(args.text, want_binary=True)
+        if data is None:
+            parser.error("no input: give the text as an argument or pipe it on stdin")
+        try:
+            out = spec["encode"](data)
+        except CodecError as exc:
+            print("codec: %s" % exc, file=sys.stderr)
+            return 1
+        _emit_text(out, newline)
+        return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        # A downstream `head`/`less` closing the pipe is not an error.
+        try:
+            sys.stdout.close()
+        except Exception:
+            pass
+        sys.exit(0)
+    except KeyboardInterrupt:
+        sys.exit(130)
