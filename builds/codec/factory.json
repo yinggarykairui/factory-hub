@@ -1,0 +1,5 @@
+{
+  "description": "A terminal encoder/decoder — text in, any common encoding out, and back again: base64, base64url, base32, hex, URL percent, HTML entities, rot13, and binary, plus a --detect mode that guesses which encoding a mystery string is. Python 3, stdlib only.",
+  "topics": ["cli", "terminal", "base64", "base64url", "base32", "hex", "url-encoding", "html-entities", "rot13", "encoder", "decoder", "encoding", "dev-tool", "stdin", "python", "stdlib-only", "zero-dependency"],
+  "pages": false
+}
