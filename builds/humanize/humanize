@@ -19,6 +19,7 @@ input exits non-zero with a one-line reason, never a traceback.
 Python 3.8+, standard library only. No dependencies.
 """
 
+import math
 import sys
 
 VERSION = "1.0.0"
@@ -251,6 +252,8 @@ def parse_dur(s):
         total = float(text)
     else:
         total = _parse_compact_dur(text)
+    if not math.isfinite(total):  # reject inf / nan / overflow, as bytes/count parse do
+        raise ValueParseError(f"not a finite duration: {text!r}")
     if float(total).is_integer():
         total = int(total)
     return -total if neg else total
@@ -315,13 +318,19 @@ def _split_number_unit(text):
 def _require_number(n, domain):
     if isinstance(n, bool):  # bool is an int subclass; reject it explicitly
         raise ValueParseError(f"{domain}: not a number")
-    if isinstance(n, (int, float)):
+    if isinstance(n, int):
+        return n
+    if isinstance(n, float):
+        if not math.isfinite(n):
+            raise ValueParseError(f"{domain}: not a finite number: {n!r}")
         return n
     text = str(n).strip().replace(",", "")
     try:
         f = float(text)
     except ValueError:
         raise ValueParseError(f"{domain}: not a number: {n!r}")
+    if not math.isfinite(f):  # reject inf / nan however they were spelled
+        raise ValueParseError(f"{domain}: not a finite number: {n!r}")
     if f.is_integer():
         return int(f)
     return f
@@ -529,8 +538,8 @@ def main(argv=None):
         sys.stderr.write(f"humanize: {e}\n")
         return EXIT_USAGE
 
-    # A value on the command line: one conversion.
-    if opts["value"] is not None:
+    # A value on the command line: one conversion. "-" means read stdin (Unix idiom).
+    if opts["value"] is not None and opts["value"] != "-":
         try:
             sys.stdout.write(_convert_one(opts, opts["value"]) + "\n")
         except ValueParseError as e:

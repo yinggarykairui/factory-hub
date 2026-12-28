@@ -242,6 +242,30 @@ class TestRoundTrips(unittest.TestCase):
                 self.assertEqual(hz.parse_dur(hz.human_dur(n, clock=True)), n)
 
 
+class TestNonFinite(unittest.TestCase):
+    """inf / nan / overflow must be rejected in every domain and direction (no nonsense, no crash)."""
+
+    def test_format_rejects_non_finite(self):
+        for fn in (hz.human_bytes, hz.human_count, hz.human_dur):
+            for bad in ("inf", "-inf", "nan", "1e999"):
+                with self.subTest(fn=fn.__name__, bad=bad):
+                    with self.assertRaises(hz.ValueParseError):
+                        fn(bad)
+
+    def test_count_group_rejects_non_finite(self):
+        for bad in ("inf", "nan", "1e999"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(hz.ValueParseError):
+                    hz.human_count(bad, group=True)
+
+    def test_parse_rejects_non_finite(self):
+        for fn in (hz.parse_bytes, hz.parse_count, hz.parse_dur):
+            for bad in ("inf", "nan", "1e999"):
+                with self.subTest(fn=fn.__name__, bad=bad):
+                    with self.assertRaises(hz.ValueParseError):
+                        fn(bad)
+
+
 class TestCLI(unittest.TestCase):
     def test_format_each_domain(self):
         self.assertEqual(run(["bytes", "1500000"]), (0, "1.5 MB\n", ""))
@@ -310,6 +334,27 @@ class TestCLI(unittest.TestCase):
             with self.subTest(args=args):
                 code, out, err = run(args)
                 self.assertNotIn("Traceback", err)
+
+    def test_non_finite_exits_1_no_traceback_every_domain(self):
+        for dom in ("bytes", "count", "dur"):
+            for bad in ("inf", "nan", "1e999"):
+                for extra in ([], ["--parse"]):
+                    with self.subTest(dom=dom, bad=bad, extra=extra):
+                        code, out, err = run([dom] + extra + [bad])
+                        self.assertEqual(code, 1, f"{dom} {extra} {bad}: {err}")
+                        self.assertNotIn("Traceback", err)
+                        self.assertEqual(out, "")
+
+    def test_stdin_non_finite_line_keeps_good_lines(self):
+        # one inf line must not abort the stream (the loop catches the finite-check error)
+        code, out, err = run(["dur"], stdin="3725\ninf\n90\n")
+        self.assertEqual(out, "1h 2m 5s\n1m 30s\n")
+        self.assertEqual(code, 1)
+        self.assertNotIn("Traceback", err)
+
+    def test_dash_value_reads_stdin(self):
+        code, out, err = run(["bytes", "-"], stdin="1500000\n")
+        self.assertEqual((code, out), (0, "1.5 MB\n"))
 
 
 if __name__ == "__main__":
