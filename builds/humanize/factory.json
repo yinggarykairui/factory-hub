@@ -1,0 +1,5 @@
+{
+  "description": "A terminal number humanizer — turn raw machine numbers into the compact forms people read, and back again: bytes (1.5 MB / 1.46 MiB), counts (1.23M / 1,234,567), and durations (1h 2m 5s / 1:02:05), both directions, from an argument or stdin. Python 3, stdlib only.",
+  "topics": ["cli", "terminal", "humanize", "bytes", "file-size", "iec", "si-units", "number-format", "duration", "human-readable", "formatter", "parser", "dev-tool", "stdin", "python", "stdlib-only", "zero-dependency"],
+  "pages": false
+}
