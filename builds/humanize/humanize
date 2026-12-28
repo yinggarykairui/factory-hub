@@ -1,0 +1,562 @@
+#!/usr/bin/env python3
+"""humanize - turn raw machine numbers into the compact forms people read, and back.
+
+Three domains, both directions:
+
+    humanize bytes 1536000          -> 1.5 MB
+    humanize bytes --iec 1536000    -> 1.46 MiB
+    humanize count 1234567          -> 1.23M
+    humanize dur 3725               -> 1h 2m 5s
+    humanize dur --clock 3725       -> 1:02:05
+
+    humanize bytes --parse "1.5 MB"   -> 1500000
+    humanize count --parse "1.23M"    -> 1230000
+    humanize dur --parse "1h 2m 5s"   -> 3725
+
+The value is an argument or stdin (one per line, one result per line). Bad
+input exits non-zero with a one-line reason, never a traceback.
+
+Python 3.8+, standard library only. No dependencies.
+"""
+
+import sys
+
+VERSION = "1.0.0"
+
+# Exit codes: 0 ok, 1 value error (unparseable/out of range), 2 usage error.
+EXIT_OK = 0
+EXIT_VALUE = 1
+EXIT_USAGE = 2
+
+
+class ValueParseError(ValueError):
+    """A supplied value could not be parsed or is out of range."""
+
+
+class UsageError(Exception):
+    """The command line itself is malformed."""
+
+
+# --------------------------------------------------------------------------
+# Shared number formatting
+# --------------------------------------------------------------------------
+
+def _fmt_scaled(value, precision):
+    """Format a scaled magnitude.
+
+    precision None -> 3 significant figures, trailing zeros stripped.
+    precision N    -> exactly N decimal places, kept as given.
+    """
+    if precision is not None:
+        return f"{value:.{precision}f}"
+    av = abs(value)
+    if av < 10:
+        p = 2
+    elif av < 100:
+        p = 1
+    else:
+        p = 0
+    s = f"{value:.{p}f}"
+    if "." in s:
+        s = s.rstrip("0").rstrip(".")
+    return s
+
+
+def _scale(n, base, units, precision):
+    """Pick the largest unit whose magnitude keeps n >= base^tier, format it.
+
+    Returns (value_string, unit_index). Promotes a tier when rounding pushes
+    the formatted value up to `base` (so 999999 SI bytes is 1 MB, not 1000 kB).
+    """
+    sign = -1 if n < 0 else 1
+    mag = abs(n)
+    tier = 0
+    max_tier = len(units) - 1
+    while mag >= base and tier < max_tier:
+        mag /= base
+        tier += 1
+    value = sign * mag
+    s = _fmt_scaled(value, precision)
+    # Rounding may have produced exactly `base` (e.g. "1000"); promote once.
+    if tier < max_tier and abs(float(s)) >= base:
+        value = value / base
+        tier += 1
+        s = _fmt_scaled(value, precision)
+    return s, tier
+
+
+# --------------------------------------------------------------------------
+# bytes
+# --------------------------------------------------------------------------
+
+_SI_BYTE_UNITS = ["B", "kB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"]
+_IEC_BYTE_UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB", "ZiB", "YiB"]
+
+# unit-letter -> power of 1000/1024 exponent, for parsing
+_BYTE_PREFIX = {"k": 1, "m": 2, "g": 3, "t": 4, "p": 5, "e": 6, "z": 7, "y": 8}
+
+
+def human_bytes(n, iec=False, precision=None):
+    """Format an integer number of bytes as a human-readable string."""
+    n = _require_int(n, "bytes")
+    base = 1024 if iec else 1000
+    units = _IEC_BYTE_UNITS if iec else _SI_BYTE_UNITS
+    if abs(n) < base:
+        return f"{n} B"  # byte level is always a whole count
+    s, tier = _scale(n, base, units, precision)
+    return f"{s} {units[tier]}"
+
+
+def parse_bytes(s):
+    """Parse a human byte string back to an integer number of bytes."""
+    text = str(s).strip()
+    if not text:
+        raise ValueParseError("empty value")
+    num, unit = _split_number_unit(text)
+    unit = unit.lower().replace(" ", "")
+    # Strip an optional trailing 'b'/'ib' and decide the base from 'i'.
+    base = 1000
+    if unit in ("", "b"):
+        exp = 0
+    else:
+        iec = "i" in unit
+        base = 1024 if iec else 1000
+        letter = unit[0]
+        if letter not in _BYTE_PREFIX:
+            raise ValueParseError(f"unknown byte unit: {unit!r}")
+        # accept forms: k, kb, kib  (anything after the prefix must be b/ib)
+        rest = unit[1:]
+        if rest not in ("", "b", "ib"):
+            raise ValueParseError(f"unknown byte unit: {unit!r}")
+        exp = _BYTE_PREFIX[letter]
+    result = num * (base ** exp)
+    return int(round(result))
+
+
+# --------------------------------------------------------------------------
+# count
+# --------------------------------------------------------------------------
+
+_COUNT_UNITS = ["", "K", "M", "B", "T"]  # short scale: thousand/million/billion/trillion
+_COUNT_PREFIX = {"k": 1, "m": 2, "b": 3, "g": 3, "t": 4}  # g == b (giga == billion)
+
+
+def human_count(n, precision=None, group=False):
+    """Format a number as a compact count (1.23M) or a grouped integer."""
+    if group:
+        n = _require_number(n, "count")
+        return f"{n:,}"
+    n = _require_number(n, "count")
+    if isinstance(n, float) and n.is_integer():
+        n = int(n)
+    if abs(n) < 1000:
+        return f"{n:g}" if isinstance(n, float) else str(n)
+    s, tier = _scale(n, 1000, _COUNT_UNITS, precision)
+    return f"{s}{_COUNT_UNITS[tier]}"
+
+
+def parse_count(s):
+    """Parse a compact count or grouped integer back to a number."""
+    text = str(s).strip()
+    if not text:
+        raise ValueParseError("empty value")
+    text = text.replace(",", "")  # accept grouped forms like 1,234,567
+    num, unit = _split_number_unit(text)
+    unit = unit.lower().strip()
+    if unit == "":
+        exp = 0
+    else:
+        if unit not in _COUNT_PREFIX:
+            raise ValueParseError(f"unknown count unit: {unit!r}")
+        exp = _COUNT_PREFIX[unit]
+    result = num * (1000 ** exp)
+    if float(result).is_integer():
+        return int(round(result))
+    return result
+
+
+# --------------------------------------------------------------------------
+# dur
+# --------------------------------------------------------------------------
+
+_DUR_UNITS = [("w", 604800), ("d", 86400), ("h", 3600), ("m", 60), ("s", 1)]
+_DUR_SECONDS = dict(_DUR_UNITS)
+
+
+def _fmt_seconds_field(sec):
+    """Render a seconds component: integer when whole, else a trimmed decimal."""
+    if float(sec).is_integer():
+        return str(int(sec))
+    return f"{sec:g}"
+
+
+def human_dur(seconds, clock=False):
+    """Format a number of seconds as a duration."""
+    seconds = _require_number(seconds, "dur")
+    neg = seconds < 0
+    rem = abs(seconds)
+    if clock:
+        return ("-" if neg else "") + _dur_clock(rem)
+    return ("-" if neg else "") + _dur_compact(rem)
+
+
+def _dur_compact(rem):
+    if rem == 0:
+        return "0s"
+    parts = []
+    for name, size in _DUR_UNITS:
+        if name == "s":
+            if rem > 0 or not parts:
+                parts.append(f"{_fmt_seconds_field(rem)}s")
+            break
+        whole = int(rem // size)
+        if whole:
+            parts.append(f"{whole}{name}")
+            rem -= whole * size
+    return " ".join(parts)
+
+
+def _dur_clock(rem):
+    days = int(rem // 86400)
+    rem -= days * 86400
+    hours = int(rem // 3600)
+    rem -= hours * 3600
+    mins = int(rem // 60)
+    rem -= mins * 60
+    secs = rem
+    sec_str = _fmt_seconds_field(secs)
+    # zero-pad the integer part of the seconds field to two digits
+    if "." in sec_str:
+        int_part, frac = sec_str.split(".", 1)
+        sec_str = f"{int(int_part):02d}.{frac}"
+    else:
+        sec_str = f"{int(sec_str):02d}"
+    if days:
+        return f"{days}:{hours:02d}:{mins:02d}:{sec_str}"
+    return f"{hours}:{mins:02d}:{sec_str}"
+
+
+def parse_dur(s):
+    """Parse a compact (1h 2m 5s) or colon (1:02:05) duration to seconds."""
+    text = str(s).strip()
+    if not text:
+        raise ValueParseError("empty value")
+    neg = False
+    if text[0] in "+-":
+        neg = text[0] == "-"
+        text = text[1:].strip()
+    if ":" in text:
+        total = _parse_clock(text)
+    elif _is_bare_number(text):
+        total = float(text)
+    else:
+        total = _parse_compact_dur(text)
+    if float(total).is_integer():
+        total = int(total)
+    return -total if neg else total
+
+
+def _parse_clock(text):
+    fields = text.split(":")
+    if len(fields) < 2 or len(fields) > 4:
+        raise ValueParseError(f"not a clock duration: {text!r}")
+    try:
+        nums = [float(f) for f in fields]
+    except ValueError:
+        raise ValueParseError(f"not a clock duration: {text!r}")
+    # right-aligned: s, m, h, d
+    sizes = [1, 60, 3600, 86400]
+    total = 0.0
+    for value, size in zip(reversed(nums), sizes):
+        total += value * size
+    return total
+
+
+def _parse_compact_dur(text):
+    import re
+    # one or more "<number><unit>" tokens, spaces optional
+    tokens = re.findall(r"([0-9]*\.?[0-9]+)\s*([a-zA-Z]+)", text)
+    if not tokens:
+        raise ValueParseError(f"not a duration: {text!r}")
+    # the tokens must consume the whole string (no stray characters)
+    consumed = re.sub(r"[0-9]*\.?[0-9]+\s*[a-zA-Z]+\s*", "", text)
+    if consumed.strip():
+        raise ValueParseError(f"not a duration: {text!r}")
+    total = 0.0
+    for value, unit in tokens:
+        u = unit.lower()
+        if u not in _DUR_SECONDS:
+            raise ValueParseError(f"unknown duration unit: {unit!r}")
+        total += float(value) * _DUR_SECONDS[u]
+    return total
+
+
+# --------------------------------------------------------------------------
+# small parsing helpers
+# --------------------------------------------------------------------------
+
+def _is_bare_number(text):
+    try:
+        float(text)
+        return True
+    except ValueError:
+        return False
+
+
+def _split_number_unit(text):
+    """Split 'leading number' from 'trailing unit letters'. Returns (float, str)."""
+    import re
+    m = re.match(r"\s*([+-]?[0-9]*\.?[0-9]+)\s*([a-zA-Z]*)\s*$", text)
+    if not m:
+        raise ValueParseError(f"not a number: {text!r}")
+    return float(m.group(1)), m.group(2)
+
+
+def _require_number(n, domain):
+    if isinstance(n, bool):  # bool is an int subclass; reject it explicitly
+        raise ValueParseError(f"{domain}: not a number")
+    if isinstance(n, (int, float)):
+        return n
+    text = str(n).strip().replace(",", "")
+    try:
+        f = float(text)
+    except ValueError:
+        raise ValueParseError(f"{domain}: not a number: {n!r}")
+    if f.is_integer():
+        return int(f)
+    return f
+
+
+def _require_int(n, domain):
+    v = _require_number(n, domain)
+    if isinstance(v, float):
+        if not v.is_integer():
+            raise ValueParseError(f"{domain}: a whole number of bytes is required, got {n!r}")
+        v = int(v)
+    return v
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+HELP = """\
+humanize - turn raw numbers into the forms people read, and back again
+
+usage: humanize <domain> [value] [options]
+
+  domain      one of:
+                bytes   raw bytes <-> 1.5 MB / 1.46 MiB
+                count   raw number <-> 1.23M / 1,234,567
+                dur     seconds <-> 1h 2m 5s / 1:02:05
+  value       the value to convert; if omitted, read from stdin
+              (one value per line, one result per line)
+
+direction:
+  -p, --parse       parse a human form back to a raw number
+                    (default is to format a raw number)
+
+bytes options:
+      --iec         use binary units (KiB/MiB/GiB, powers of 1024)
+                    instead of SI (kB/MB/GB, powers of 1000)
+
+count options:
+      --group       print a grouped integer (1,234,567) instead of 1.23M
+
+dur options:
+      --clock       print H:MM:SS (or D:HH:MM:SS) instead of 1h 2m 5s
+
+shared options:
+  -P, --precision N  decimal places for bytes/count (default: 3 significant
+                     figures, trailing zeros trimmed)
+      --             end options; the next argument is the value
+  -h, --help         show this and exit
+  -V, --version      show the version and exit
+
+exit status: 0 success, 1 a value could not be parsed, 2 a usage error.
+
+notes:
+  Units promote on rounding, so 999999 bytes is 1 MB, not 1000 kB.
+  count uses short scale: K=10^3, M=10^6, B=10^9, T=10^12 (G parses as B).
+  dur uses w/d/h/m/s; months and years are not used (ambiguous length).
+  Full reference: https://github.com/yinggarykairui/humanize#readme
+"""
+
+DOMAINS = ("bytes", "count", "dur")
+
+
+def _parse_argv(argv):
+    """Hand-rolled parser so negative values and clean exit codes behave.
+
+    Returns a dict of options, or raises UsageError.
+    """
+    opts = {
+        "domain": None,
+        "value": None,
+        "parse": False,
+        "iec": False,
+        "group": False,
+        "clock": False,
+        "precision": None,
+        "help": False,
+        "version": False,
+    }
+    positionals = []
+    i = 0
+    end_of_opts = False
+    n = len(argv)
+    while i < n:
+        a = argv[i]
+        if end_of_opts or a == "-" or not a.startswith("-") or _looks_like_negative(a):
+            positionals.append(a)
+        elif a == "--":
+            end_of_opts = True
+        elif a in ("-h", "--help"):
+            opts["help"] = True
+        elif a in ("-V", "--version"):
+            opts["version"] = True
+        elif a in ("-p", "--parse"):
+            opts["parse"] = True
+        elif a == "--iec":
+            opts["iec"] = True
+        elif a == "--group":
+            opts["group"] = True
+        elif a == "--clock":
+            opts["clock"] = True
+        elif a in ("-P", "--precision"):
+            i += 1
+            if i >= n:
+                raise UsageError(f"{a} needs a number")
+            opts["precision"] = _parse_precision(argv[i])
+        elif a.startswith("--precision="):
+            opts["precision"] = _parse_precision(a.split("=", 1)[1])
+        elif a.startswith("-P") and len(a) > 2:
+            opts["precision"] = _parse_precision(a[2:])
+        else:
+            raise UsageError(f"unknown option: {a}")
+        i += 1
+
+    if positionals:
+        opts["domain"] = positionals[0]
+    if len(positionals) >= 2:
+        # everything after the domain joins as the value (durations have spaces)
+        opts["value"] = " ".join(positionals[1:])
+    return opts
+
+
+def _looks_like_negative(a):
+    """True for a token like -512 or -5.5 or -1:02:03 (a negative value, not a flag)."""
+    return len(a) >= 2 and a[0] == "-" and (a[1].isdigit() or a[1] == ".")
+
+
+def _parse_precision(text):
+    try:
+        p = int(text)
+    except ValueError:
+        raise UsageError(f"precision must be a whole number, got {text!r}")
+    if p < 0 or p > 15:
+        raise UsageError("precision must be between 0 and 15")
+    return p
+
+
+def _convert_one(opts, value):
+    """Run one conversion; raises ValueParseError on a bad value."""
+    domain = opts["domain"]
+    if domain == "bytes":
+        if opts["parse"]:
+            return str(parse_bytes(value))
+        return human_bytes(value, iec=opts["iec"], precision=opts["precision"])
+    if domain == "count":
+        if opts["parse"]:
+            return str(parse_count(value))
+        return human_count(value, precision=opts["precision"], group=opts["group"])
+    if domain == "dur":
+        if opts["parse"]:
+            return str(parse_dur(value))
+        return human_dur(value, clock=opts["clock"])
+    raise UsageError(f"unknown domain: {domain!r} (expected one of {', '.join(DOMAINS)})")
+
+
+def _check_flag_domains(opts):
+    """Reject flags that do not belong to the chosen domain."""
+    d = opts["domain"]
+    if opts["iec"] and d != "bytes":
+        raise UsageError("--iec applies to the bytes domain only")
+    if opts["group"] and d != "count":
+        raise UsageError("--group applies to the count domain only")
+    if opts["clock"] and d != "dur":
+        raise UsageError("--clock applies to the dur domain only")
+    if opts["precision"] is not None and d not in ("bytes", "count"):
+        raise UsageError("--precision applies to the bytes and count domains only")
+    if opts["parse"] and opts["precision"] is not None:
+        raise UsageError("--precision has no effect with --parse")
+    if opts["parse"] and (opts["iec"] or opts["group"] or opts["clock"]):
+        # parsing accepts every form regardless, so a format-side flag is a mistake
+        bad = next(f for f in ("iec", "group", "clock") if opts[f])
+        raise UsageError(f"--{bad} has no effect with --parse")
+
+
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    try:
+        opts = _parse_argv(argv)
+    except UsageError as e:
+        sys.stderr.write(f"humanize: {e}\n")
+        return EXIT_USAGE
+
+    if opts["help"]:
+        sys.stdout.write(HELP)
+        return EXIT_OK
+    if opts["version"]:
+        sys.stdout.write(f"humanize {VERSION}\n")
+        return EXIT_OK
+
+    if opts["domain"] is None:
+        sys.stderr.write("humanize: a domain is required (bytes, count, or dur)\n")
+        sys.stderr.write("try 'humanize --help'\n")
+        return EXIT_USAGE
+    if opts["domain"] not in DOMAINS:
+        sys.stderr.write(
+            f"humanize: unknown domain {opts['domain']!r} "
+            f"(expected one of {', '.join(DOMAINS)})\n"
+        )
+        return EXIT_USAGE
+
+    try:
+        _check_flag_domains(opts)
+    except UsageError as e:
+        sys.stderr.write(f"humanize: {e}\n")
+        return EXIT_USAGE
+
+    # A value on the command line: one conversion.
+    if opts["value"] is not None:
+        try:
+            sys.stdout.write(_convert_one(opts, opts["value"]) + "\n")
+        except ValueParseError as e:
+            sys.stderr.write(f"humanize: {e}\n")
+            return EXIT_VALUE
+        return EXIT_OK
+
+    # No value: read stdin, one value per line, one result per line.
+    had_error = False
+    any_line = False
+    for raw in sys.stdin:
+        line = raw.strip()
+        if line == "":
+            continue
+        any_line = True
+        try:
+            sys.stdout.write(_convert_one(opts, line) + "\n")
+        except ValueParseError as e:
+            sys.stderr.write(f"humanize: {line!r}: {e}\n")
+            had_error = True
+    if not any_line and sys.stdin.isatty():
+        # interactive with no input and no value: guide the user, don't hang silently
+        sys.stderr.write("humanize: no value given (pass one as an argument or on stdin)\n")
+        return EXIT_USAGE
+    return EXIT_VALUE if had_error else EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())
