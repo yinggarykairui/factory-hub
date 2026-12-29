@@ -1,0 +1,5 @@
+{
+  "description": "Draw a Truchet-tile pattern in your terminal — a flowing labyrinth woven from simple tiles, in colour. Seed it with any text and the same pattern comes back, so one you like is one you can send. Three tile sets, seven palettes, four gradient flows. Python 3, stdlib only.",
+  "topics": ["cli", "terminal", "generative-art", "truchet", "ascii-art", "ansi", "truecolor", "labyrinth", "pattern", "tiling", "procedural", "seedable", "art", "python", "stdlib-only", "zero-dependency"],
+  "pages": false
+}
