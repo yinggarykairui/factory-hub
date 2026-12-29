@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+"""tangle - draw a Truchet-tile pattern in your terminal.
+
+A Truchet tiling fills a grid with one tile in a few orientations; where the
+tiles meet, their marks join into one flowing labyrinth. tangle draws that:
+
+    tangle                       # a pattern sized to your terminal
+    tangle -w 60 -H 24           # a 60x24 grid of tiles
+    tangle --seed sunday         # the same pattern every time
+    tangle --tiles slash         # a lighter diagonal weave
+    tangle --palette forest      # colour it
+    tangle --no-color | less -R  # plain, or kept through a pipe
+
+Same seed, same flags -> same pattern, so one you like is one you can send.
+
+Python 3.8+, standard library only. No dependencies.
+"""
+
+import hashlib
+import os
+import random
+import shutil
+import sys
+
+VERSION = "1.0.0"
+
+# Exit codes: 0 a pattern printed, 2 a usage error. (No value-error class: the
+# only inputs are flags, so every bad input is a usage error.)
+EXIT_OK = 0
+EXIT_USAGE = 2
+
+MAX_DIM = 1000  # a hard ceiling so a typo can't try to build a billion cells
+
+# Each tile set is the small alphabet a cell is drawn from; a Truchet pattern
+# is just a random choice per cell. The two-glyph sets are true two-tile
+# Truchet (bias leans the coin); "tri" is a four-orientation set (bias is
+# ignored, every orientation equally likely).
+TILE_SETS = {
+    "half": "\u259e\u259a",            # ▞ ▚  solid half-block diagonals (no gaps)
+    "slash": "\u2571\u2572",           # ╱ ╲  a lighter line weave
+    "tri": "\u25e2\u25e3\u25e4\u25e5",  # ◢ ◣ ◤ ◥  filled corner triangles
+}
+DEFAULT_TILES = "half"
+
+# Palettes are anchor colours a gradient runs through, kept muted on purpose.
+# "mono" is the one with no hue, for a plain typographic look.
+PALETTES = {
+    "dusk":   [(38, 36, 74), (122, 66, 120), (214, 109, 110), (242, 183, 128)],
+    "ember":  [(40, 12, 12), (140, 34, 20), (214, 102, 32), (240, 196, 96)],
+    "ocean":  [(14, 32, 58), (24, 84, 118), (46, 148, 158), (150, 214, 200)],
+    "forest": [(22, 40, 28), (46, 86, 48), (118, 150, 72), (198, 212, 140)],
+    "mint":   [(18, 54, 56), (36, 112, 104), (110, 190, 158), (206, 236, 206)],
+    "berry":  [(32, 18, 48), (96, 40, 104), (170, 70, 126), (236, 158, 174)],
+    "mono":   [(60, 60, 66), (120, 120, 128), (190, 190, 198), (236, 236, 240)],
+}
+DEFAULT_PALETTE = "dusk"
+
+GRADIENTS = ("diagonal", "horizontal", "vertical", "radial")
+DEFAULT_GRADIENT = "diagonal"
+
+
+class UsageError(Exception):
+    """The command line itself is malformed."""
+
+
+# ---- colour ---------------------------------------------------------------
+
+def want_color(flag, stream):
+    """Resolve colour the way common CLIs do. `flag` is True/False/None
+    (--color / --no-color / unset). The ladder, first match wins."""
+    if flag is True:
+        return True
+    if flag is False:
+        return False
+    if os.environ.get("NO_COLOR"):
+        return False
+    if os.environ.get("FORCE_COLOR"):
+        return True
+    if os.environ.get("CLICOLOR_FORCE"):
+        return True
+    if os.environ.get("TERM") == "dumb":
+        return False
+    return bool(getattr(stream, "isatty", lambda: False)())
+
+
+def truecolor_supported():
+    return os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit")
+
+
+def _rgb_to_256(r, g, b):
+    """Nearest xterm-256 index, for terminals without 24-bit colour."""
+    if abs(r - g) < 8 and abs(g - b) < 8 and abs(r - b) < 8:
+        # near-grey: use the 24-step grey ramp (232..255), plus the cube ends
+        if r < 8:
+            return 16
+        if r > 248:
+            return 231
+        return 232 + round((r - 8) / 247 * 23)
+    q = lambda v: round(v / 255 * 5)
+    return 16 + 36 * q(r) + 6 * q(g) + q(b)
+
+
+def make_painter(use_color):
+    """Return a function (r,g,b)->ansi-prefix. Empty when colour is off."""
+    if not use_color:
+        return lambda r, g, b: ""
+    if truecolor_supported():
+        return lambda r, g, b: "\x1b[38;2;{};{};{}m".format(r, g, b)
+    return lambda r, g, b: "\x1b[38;5;{}m".format(_rgb_to_256(r, g, b))
+
+
+def gradient_color(anchors, t):
+    """Interpolate a list of RGB anchors at t in [0, 1]."""
+    t = 0.0 if t < 0 else 1.0 if t > 1 else t
+    n = len(anchors)
+    if n == 1:
+        return anchors[0]
+    pos = t * (n - 1)
+    i = int(pos)
+    if i >= n - 1:
+        return anchors[-1]
+    frac = pos - i
+    a, b = anchors[i], anchors[i + 1]
+    return tuple(int(round(a[k] + (b[k] - a[k]) * frac)) for k in range(3))
+
+
+def gradient_t(kind, x, y, w, h):
+    """Position of cell (x, y) along the chosen gradient, in [0, 1]."""
+    if kind == "horizontal":
+        return x / (w - 1) if w > 1 else 0.0
+    if kind == "vertical":
+        return y / (h - 1) if h > 1 else 0.0
+    if kind == "radial":
+        cx, cy = (w - 1) / 2, (h - 1) / 2
+        d = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
+        dmax = (cx ** 2 + cy ** 2) ** 0.5
+        return d / dmax if dmax else 0.0
+    # diagonal (default)
+    span = (w - 1) + (h - 1)
+    return (x + y) / span if span else 0.0
+
+
+# ---- the pattern ----------------------------------------------------------
+
+def seed_value(s):
+    """Turn a seed string into a stable integer. An integer stays itself; any
+    other text hashes, so --seed sunday is reproducible across machines
+    (Python's own hash() is salted per process and would not be)."""
+    if s is None:
+        return None
+    try:
+        return int(s)
+    except ValueError:
+        return int(hashlib.sha256(s.encode("utf-8")).hexdigest()[:16], 16)
+
+
+def render(width, height, seed, glyphs, bias, anchors, gradient, use_color):
+    """Build the pattern as one string, newline-separated, no trailing newline.
+
+    For a two-glyph set, `bias` is the chance of the second glyph (0 all-first
+    .. 1 all-second); for a longer set every glyph is equally likely and bias
+    is ignored."""
+    rng = random.Random(seed)
+    paint = make_painter(use_color)
+    reset = "\x1b[0m" if use_color else ""
+    two = len(glyphs) == 2
+
+    lines = []
+    for y in range(height):
+        row = []
+        for x in range(width):
+            if two:
+                g = glyphs[1] if rng.random() < bias else glyphs[0]
+            else:
+                g = glyphs[rng.randrange(len(glyphs))]
+            if use_color:
+                r, gr, b = gradient_color(anchors, gradient_t(gradient, x, y, width, height))
+                row.append(paint(r, gr, b) + g)
+            else:
+                row.append(g)
+        lines.append("".join(row) + reset)
+    return "\n".join(lines)
+
+
+# ---- command line ---------------------------------------------------------
+
+HELP = """\
+tangle - draw a Truchet-tile pattern in your terminal.
+
+usage: tangle [options]
+
+  -w, --width N      tiles wide  (1-{max}; default: terminal width, capped at 100)
+  -H, --height N     tiles tall  (1-{max}; default: 20)
+  -s, --seed S       an integer or any text; the same seed draws the same
+                     pattern. Default: a fresh random pattern each run.
+  -t, --tiles SET    tile set: {tiles} (default: {dtiles})
+  -b, --bias F       for a two-tile set, the fraction [0-1] that leans to the
+                     second tile (default: 0.5, an even weave). Ignored by tri.
+  -p, --palette P    colour palette: {palettes}
+                     (default: {dpalette}); 'mono' has no hue.
+  -g, --gradient DIR colour flows {gradients}
+                     (default: {dgradient})
+      --color        force colour on
+      --no-color     force colour off
+      --ascii        no colour and no box-drawing; a plain ASCII weave
+  -V, --version      print the version and exit
+  -h, --help         show this help and exit
+
+Colour, when neither --color nor --no-color is given, follows NO_COLOR,
+FORCE_COLOR, CLICOLOR_FORCE, TERM=dumb, then whether output is a terminal.
+A lone '--' ends the options.
+
+examples:
+  tangle --seed sunday --palette ember
+  tangle -w 72 -H 30 -t slash -g radial
+  tangle --ascii | tee pattern.txt
+""".format(
+    max=MAX_DIM,
+    tiles=" ".join(TILE_SETS),
+    dtiles=DEFAULT_TILES,
+    palettes=" ".join(PALETTES),
+    dpalette=DEFAULT_PALETTE,
+    gradients="/".join(GRADIENTS),
+    dgradient=DEFAULT_GRADIENT,
+)
+
+
+def _need_value(name, args, i):
+    if i + 1 >= len(args):
+        raise UsageError("option {} needs a value".format(name))
+    return args[i + 1]
+
+
+def _parse_dim(name, raw):
+    try:
+        n = int(raw)
+    except ValueError:
+        raise UsageError("{} must be a whole number, got {!r}".format(name, raw))
+    if n < 1 or n > MAX_DIM:
+        raise UsageError("{} must be between 1 and {}, got {}".format(name, MAX_DIM, n))
+    return n
+
+
+def _parse_bias(raw):
+    try:
+        f = float(raw)
+    except ValueError:
+        raise UsageError("--bias must be a number 0-1, got {!r}".format(raw))
+    if f != f or f in (float("inf"), float("-inf")):
+        raise UsageError("--bias must be a finite number 0-1, got {!r}".format(raw))
+    if f < 0 or f > 1:
+        raise UsageError("--bias must be between 0 and 1, got {}".format(raw))
+    return f
+
+
+def _choice(name, raw, allowed):
+    if raw not in allowed:
+        raise UsageError(
+            "unknown {} {!r}; choose from: {}".format(name, raw, " ".join(allowed))
+        )
+    return raw
+
+
+def parse_args(argv):
+    """Return an options dict, or raise UsageError. `argv` excludes argv[0]."""
+    opts = {
+        "width": None, "height": None, "seed": None,
+        "tiles": DEFAULT_TILES, "bias": 0.5,
+        "palette": DEFAULT_PALETTE, "gradient": DEFAULT_GRADIENT,
+        "color": None, "ascii": False,
+        "action": "run",
+    }
+    # Normalise --flag=value into two tokens so one parser arm handles both.
+    args = []
+    end = False
+    for tok in argv:
+        if end:
+            args.append(tok)
+            continue
+        if tok == "--":
+            end = True
+            args.append(tok)
+        elif tok.startswith("--") and "=" in tok:
+            k, v = tok.split("=", 1)
+            args.extend([k, v])
+        else:
+            args.append(tok)
+
+    i = 0
+    seen_ddash = False
+    while i < len(args):
+        a = args[i]
+        if not seen_ddash and a == "--":
+            seen_ddash = True
+            i += 1
+            continue
+        if seen_ddash:
+            raise UsageError("unexpected argument {!r}; tangle takes options only".format(a))
+        if a in ("-h", "--help"):
+            opts["action"] = "help"
+            return opts
+        if a in ("-V", "--version"):
+            opts["action"] = "version"
+            return opts
+        if a in ("-w", "--width"):
+            opts["width"] = _parse_dim("--width", _need_value(a, args, i)); i += 2; continue
+        if a in ("-H", "--height"):
+            opts["height"] = _parse_dim("--height", _need_value(a, args, i)); i += 2; continue
+        if a in ("-s", "--seed"):
+            opts["seed"] = _need_value(a, args, i); i += 2; continue
+        if a in ("-t", "--tiles"):
+            opts["tiles"] = _choice("tile set", _need_value(a, args, i), TILE_SETS); i += 2; continue
+        if a in ("-b", "--bias"):
+            opts["bias"] = _parse_bias(_need_value(a, args, i)); i += 2; continue
+        if a in ("-p", "--palette"):
+            opts["palette"] = _choice("palette", _need_value(a, args, i), PALETTES); i += 2; continue
+        if a in ("-g", "--gradient"):
+            opts["gradient"] = _choice("gradient", _need_value(a, args, i), GRADIENTS); i += 2; continue
+        if a == "--color":
+            opts["color"] = True; i += 1; continue
+        if a == "--no-color":
+            opts["color"] = False; i += 1; continue
+        if a == "--ascii":
+            opts["ascii"] = True; i += 1; continue
+        raise UsageError("unknown option {!r} (try --help)".format(a))
+    return opts
+
+
+# A plain ASCII weave, for --ascii: no box-drawing, no colour.
+ASCII_TILES = {"half": "\\/", "slash": "\\/", "tri": "qpdb"}
+
+
+def run(opts, out):
+    width = opts["width"]
+    height = opts["height"]
+    if width is None:
+        cols = shutil.get_terminal_size(fallback=(80, 24)).columns
+        width = max(1, min(cols, 100))
+    if height is None:
+        height = 20
+
+    use_color = (not opts["ascii"]) and want_color(opts["color"], out)
+    glyphs = ASCII_TILES[opts["tiles"]] if opts["ascii"] else TILE_SETS[opts["tiles"]]
+    anchors = PALETTES[opts["palette"]]
+
+    art = render(width, height, seed_value(opts["seed"]), glyphs, opts["bias"],
+                 anchors, opts["gradient"], use_color)
+    out.write(art + "\n")
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    try:
+        opts = parse_args(argv)
+    except UsageError as e:
+        sys.stderr.write("tangle: {}\n".format(e))
+        return EXIT_USAGE
+    if opts["action"] == "help":
+        sys.stdout.write(HELP)
+        return EXIT_OK
+    if opts["action"] == "version":
+        sys.stdout.write("tangle {}\n".format(VERSION))
+        return EXIT_OK
+    run(opts, sys.stdout)
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except BrokenPipeError:
+        # a closed pipe (tangle | head) is not an error
+        try:
+            sys.stdout.close()
+        except Exception:
+            pass
+        sys.exit(0)
