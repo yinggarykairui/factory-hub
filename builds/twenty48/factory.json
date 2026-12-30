@@ -1,0 +1,5 @@
+{
+  "description": "A terminal 2048 you can share: the tile spawns are seeded, so a given day — or any seed you pass — is the same game for everyone, and only skill separates the scores. Arrow keys or wasd/hjkl, a scriptable batch mode, colour, 2–12 boards. Python 3, stdlib only.",
+  "topics": ["cli", "terminal", "game", "2048", "puzzle", "ansi", "truecolor", "seedable", "reproducible", "daily", "scriptable", "python", "stdlib-only", "zero-dependency"],
+  "pages": false
+}
