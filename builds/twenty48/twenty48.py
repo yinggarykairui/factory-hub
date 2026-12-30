@@ -333,20 +333,26 @@ def status_line(game: Game) -> str:
 # Input parsing (moves)
 # --------------------------------------------------------------------------- #
 
+# Batch move words: the SAME single-letter keys as interactive (_KEY_MOVES),
+# plus the full direction words.  The letters must agree across the two modes
+# so a game is driven identically whether played live or piped (w/a/s/d and vim
+# h/j/k/l: d and l are RIGHT, never down/left).  'r'/'n'/'q' stay commands and
+# are handled by the batch loop before this map is consulted.
 _BATCH_MOVES = {
-    "up": "up", "u": "up", "w": "up", "k": "up",
-    "down": "down", "d": "down", "s": "down", "j": "down",
-    "left": "left", "l": "left", "a": "left", "h": "left",
-    "right": "right", "rt": "right",
+    "up": "up", "w": "up", "k": "up",
+    "down": "down", "s": "down", "j": "down",
+    "left": "left", "a": "left", "h": "left",
+    "right": "right", "d": "right", "l": "right",
 }
 
 
 def parse_batch_token(token: str) -> Optional[str]:
     """Map a batch-mode line to a direction, or ``None`` if it is not a move.
 
-    ``w/a/s/d``, ``h/j/k/l``, ``u/d/l``, and the full words all work.  To keep
-    ``left``/``right`` unambiguous in short form, ``right`` is ``right``/``rt``
-    (never a bare ``r``), mirroring the interactive keys where ``r`` is restart.
+    ``w/a/s/d``, vim ``h/j/k/l``, and the full words ``up``/``down``/``left``/
+    ``right`` all work, with the single letters meaning exactly what they mean
+    in interactive play (``d`` and ``l`` are RIGHT).  ``r``/``n``/``q`` are
+    commands, not moves, and are consumed by the loop before this is called.
     """
     return _BATCH_MOVES.get(token.strip().lower())
 
@@ -490,10 +496,10 @@ Usage:
 Slide and merge the grid; matching tiles fuse into their double.  A new 2 or 4
 appears after any move that changes the board.  Reach 2048 and keep going.
 
-Moves:
+Moves (the same keys in both modes — d and l are right):
   interactive (a real terminal)   arrow keys, or w/a/s/d, or h/j/k/l
-  scriptable (a pipe, or --batch) one move per line: up/down/left/right,
-                                  w/a/s/d, h/j/k/l (right is "right"/"rt")
+  scriptable (a pipe, or --batch) one move per line: w/a/s/d, h/j/k/l, or the
+                                  words up / down / left / right
   r  restart this seed      n  new game (fresh seed)      q  quit
 
 Options:
@@ -505,7 +511,7 @@ Options:
   --color         force ANSI colour on
   --no-color      force colour off
   --ascii         plain ASCII borders (no box-drawing characters)
-  --version       print the version and exit
+  --version, -V   print the version and exit
   --help, -h      show this help and exit
 
 Colour, when neither --color nor --no-color is given, follows the first of:

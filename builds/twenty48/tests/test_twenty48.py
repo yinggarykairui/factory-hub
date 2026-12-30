@@ -198,6 +198,31 @@ class Parser(unittest.TestCase):
             t.parse_args(["--size"])
 
 
+class KeyBindings(unittest.TestCase):
+    """The two play modes must agree on every single-letter key, or a game
+    recorded one way and replayed the other diverges (critic blocker #1)."""
+
+    def test_batch_letters_match_interactive(self):
+        for key, direction in t._KEY_MOVES.items():
+            self.assertEqual(
+                t.parse_batch_token(key), direction,
+                "batch %r should move %s, like interactive" % (key, direction),
+            )
+
+    def test_d_and_l_are_right_not_down_left(self):
+        self.assertEqual(t.parse_batch_token("d"), "right")
+        self.assertEqual(t.parse_batch_token("l"), "right")
+
+    def test_word_forms(self):
+        for word in ("up", "down", "left", "right"):
+            self.assertEqual(t.parse_batch_token(word), word)
+            self.assertEqual(t.parse_batch_token(word.upper()), word)
+
+    def test_commands_are_not_moves(self):
+        for cmd in ("r", "n", "q"):
+            self.assertIsNone(t.parse_batch_token(cmd))
+
+
 class ColorLadder(unittest.TestCase):
     def setUp(self):
         self._saved = {k: os.environ.get(k) for k in
